@@ -1,12 +1,13 @@
 // 計画の計算・Excel の読み書き・見比べ（画面と node の試験で同じ物を使う）。試作 proto/plan_core.js から、段1 で使う所だけを写して直した。
 //   値の決まり（数の読み方・JAN・ロス率・日付）は窓口の gas/Code.gs と同じ。画面の確かめは目安で、窓口がもう一度確かめる。
 //   粗利（計画）＝数量×（平均売価−納価）−売上×ロス率。お金の計は千円。
-//   期間（PO 2026-12-16）: 年度の1〜3月＝準備の月・4月〜翌3月＝運用の12か月＝15か月。年計・売上・粗利は運用の12か月だけ。
+//   期間（PO 2026-12-16）: 1〜3月＋年度の4月〜翌3月＝15か月。どの月も同じ計画の月（0.2.1）。
+//   計は2つ: 1〜3月の計・年度の計（4〜翌3月）。売上・粗利は年度の12か月だけ（年度の比べがずれないため）。
 (function (root) {
   'use strict';
   // 15か月の並び（窓口の PERIOD・ひな型 tools/make_template.py と同じ）。i: 月の番号（m0〜m14）
   var PERIOD = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3].map(function (m, i) {
-    return { i: i, m: m, yOff: i >= 12 ? 1 : 0, prep: i < 3, label: i < 3 ? '準備' + m + '月' : (i >= 12 ? '翌' + m + '月' : m + '月') };
+    return { i: i, m: m, yOff: i >= 12 ? 1 : 0, prep: i < 3, label: i >= 12 ? '翌' + m + '月' : m + '月' };   // prep＝年度の前の 1〜3月（計を分けるだけ）
   });
   var NM = PERIOD.length, OPS_FROM = 3;
   var CREDIT = '生成物の作成にAIを利用しています。';
@@ -53,13 +54,13 @@
     for (var i = d.length - 1, k = 0; i >= 0; i--, k++) t += d[i] * (k % 2 === 0 ? 3 : 1);
     return (10 - t % 10) % 10 === check || /^0?2/.test(s);
   }
-  /** 行の計（運用の12か月だけ）: 年計・売上（円）・粗利（円）。売価・納価が無ければ null。prep＝準備の3か月の数（計に入れない） */
+  /** 行の計: qty＝年度の計（4〜翌3月）・jm＝1〜3月の計・売上（円）・粗利（円）は年度の12か月。売価・納価が無ければ null */
   function calc(it) {
     var ms = it.months || [];
     var qty = sum(ms, OPS_FROM, NM);
     var sales = it.price === null || it.price === undefined ? null : qty * it.price;
     var gross = sales === null || it.cost === null || it.cost === undefined ? null : qty * (it.price - it.cost) - sales * (it.loss || 0) / 100;
-    return { qty: qty, sales: sales, gross: gross, prep: sum(ms, 0, OPS_FROM) };
+    return { qty: qty, jm: sum(ms, 0, OPS_FROM), sales: sales, gross: gross };
   }
   /** 生鮮でロス率が空（橙で知らせる） */
   function lossMissing(it, fresh) { return !!fresh && (it.loss === null || it.loss === undefined || it.loss === ''); }
@@ -94,14 +95,14 @@
   }
   function dateLabel(s) { if (!s) return ''; var p = s.split('-'); return Number(p[1]) + '/' + Number(p[2]); }
 
-  // ---- いまは準備の月か運用の月か・今月の段取り ----
+  // ---- いまはいつか（年度の前・1〜3月・年度の中）・今月の段取り ----
   /** → { kind: 'before'|'prep'|'ops'|'after', idx（15か月の何番目・外なら -1）, text } */
   function phaseOf(year, now) {
     var idx = (now.getFullYear() * 12 + now.getMonth()) - year * 12;
     var y = now.getFullYear(), m = now.getMonth() + 1;
-    if (idx < 0) return { kind: 'before', idx: -1, text: 'いまは準備の前です。準備の月は ' + year + '年1月から（あと ' + (-idx) + ' か月）。' };
-    if (idx < OPS_FROM) return { kind: 'prep', idx: idx, text: 'いまは準備の月です（' + y + '年' + m + '月）。運用は ' + year + '年4月から。' };
-    if (idx < NM) return { kind: 'ops', idx: idx, text: 'いまは運用の月です（' + y + '年' + m + '月・12か月のうち ' + (idx - OPS_FROM + 1) + ' か月目）。' };
+    if (idx < 0) return { kind: 'before', idx: -1, text: '候補選びと計画づくりは、いまからできます。段取りの始まりは ' + year + '年1月（あと ' + (-idx) + ' か月）。' };
+    if (idx < OPS_FROM) return { kind: 'prep', idx: idx, text: 'いまは ' + y + '年' + m + '月です（1〜3月の計画の月）。年度は ' + year + '年4月から。' };
+    if (idx < NM) return { kind: 'ops', idx: idx, text: 'いまは年度の ' + (idx - OPS_FROM + 1) + ' か月目です（' + y + '年' + m + '月）。' };
     return { kind: 'after', idx: -1, text: 'この年度の期間（〜' + (year + 1) + '年3月）は終わりました。' };
   }
   /** 段取りの行が、15か月のどの月にかかるか → { prep: [i…], exec: [i…], std（日付が無く、標準の月で出した） } */
@@ -118,7 +119,7 @@
     if (p === null && e === null) return { prep: (st.prep || []).slice(), exec: (st.exec || []).slice(), std: true };
     return { prep: p || [], exec: e || [], std: false };
   }
-  /** 今月（準備の前なら最初の準備の月）にかかる段取り → { idx, label, list, done, remain } */
+  /** 今月（年度の前なら段取りの始まりの月）にかかる段取り → { idx, label, list, done, remain } */
   function stepsThisMonth(steps, year, now) {
     var ph = phaseOf(year, now);
     var idx = ph.kind === 'before' ? 0 : ph.idx;
@@ -126,12 +127,12 @@
     var list = steps.filter(function (st) { var mm = stepMonths(st, year); return mm.prep.indexOf(idx) >= 0 || mm.exec.indexOf(idx) >= 0; });
     var done = list.filter(function (st) { return st.status === '済み'; }).length;
     var p = PERIOD[idx];
-    return { idx: idx, label: (ph.kind === 'before' ? '最初の準備の月（' : '今月（') + (year + p.yOff) + '年' + p.m + '月）', list: list, done: done, remain: list.length - done };
+    return { idx: idx, label: (ph.kind === 'before' ? '段取りの始まり（' : '今月（') + (year + p.yOff) + '年' + p.m + '月）', list: list, done: done, remain: list.length - done };
   }
 
   // ---- Excel（計画のひな型）----
-  //   計画: 1行目 A1「計画の年度」B1 年度（隠した列）・C1 表題。3行目: A3 落とした行の番号と版（消える行を見分ける）・L3/O3 準備・運用の見出し。4行目: 見出し。5行目から: 単品。
-  //         L〜N 準備1〜3月・O〜Z 4月〜翌3月・AA 年計・AB 売上計画（式・読まない）
+  //   計画: 1行目 A1「計画の年度」B1 年度（隠した列）・C1 表題。3行目: A3 落とした行の番号と版（消える行を見分ける）・L3/O3 1〜3月・年度の見出し。4行目: 見出し。5行目から: 単品。
+  //         L〜N 1〜3月・O〜Z 4月〜翌3月・AA 年度の計・AB 売上計画・AD 1〜3月の計（式・読まない）
   //   段取り: 1行目 B1 年度・C1 表題。3行目: A3 落とした行の番号と版・M3/Y3 年。4行目: 見出し（M〜AA は月の初めの日）。5行目から: 実施項目
   var KEYS = ['id', 'ver', 'dept', 'cat', 'jan', 'name', 'maker', 'spec', 'price', 'cost', 'loss', 'area'];
   var HEADS = ['行の番号', '版', '部門', '分類', 'JAN', '品名', 'メーカー', '規格', '平均売価', '納価', 'ロス率', 'エリア'];
@@ -148,7 +149,7 @@
     }
     return null;
   }
-  var CALC_HEADS = ['年計', '売上計画', '粗利計画'];                 // ひな型の式の列（読まない）
+  var CALC_HEADS = ['年度の計', '1〜3月の計', '年計', '売上計画', '粗利計画'];   // ひな型の式の列（読まない・年計は 0.2.0 までの名前）
   var FIRST_ROW = 5, HEAD_ROW = 4, FIRST_MONTH_COL = 12;               // L〜Z が 15か月
   var STEP_SHEET = '段取り';
   var STEP_KEYS = ['id', 'ver', 'dept', 'name', 'guide', 'pf', 'pt', 'ef', 'et', 'owner', 'status', 'memo'];
@@ -195,14 +196,14 @@
     w.num('B1', year);
     w.str('C1', opts.title || '');
     w.str('A3', 'ids:' + rows.map(function (r) { return r.id + ':' + r.ver; }).join(','));
-    w.str('L3', '準備（' + year + '年1〜3月）');
-    w.str('O3', '運用（' + year + '年4月〜' + (year + 1) + '年3月）＝年計・売上はここだけ');
+    w.str('L3', year + '年1〜3月（1〜3月の計）');
+    w.str('O3', '年度（' + year + '年4月〜' + (year + 1) + '年3月）＝年度の計・売上はここだけ');
     rows.forEach(function (row, i) {
       var r = FIRST_ROW + i;
       w.str('A' + r, row.id); w.num('B' + r, row.ver); w.str('C' + r, row.dept); w.str('D' + r, row.cat); w.str('E' + r, row.jan);
       w.str('F' + r, row.name); w.str('G' + r, row.maker); w.str('H' + r, row.spec); w.num('I' + r, row.price); w.num('J' + r, row.cost); w.num('K' + r, row.loss);
       w.str(AREA_COL + r, row.area || AREA_ALL);
-      for (var m = 0; m < NM; m++) { var q = row.months[m] || 0; w.num(X.colName(FIRST_MONTH_COL + m) + r, m < OPS_FROM && !q ? null : q); } // 準備の月は 0 なら空
+      for (var m = 0; m < NM; m++) w.num(X.colName(FIRST_MONTH_COL + m) + r, row.months[m] || 0);   // 15か月とも同じ（0 も 0）
     });
     wb.compute('計画');
     if (wb.has(STEP_SHEET)) {
@@ -294,33 +295,40 @@
     return { plan: gridByName('計画') || X.gridOf(book), steps: gridByName(STEP_SHEET) };
   }
   function headKey(v) { return nfkc(v).replace(/\s/g, '').replace(/[（(][^）)]*[）)]$/, ''); }
-  /** 見出しの字 → 15か月の何番目か（前の形の「1月・2月・3月」は翌1〜3月）→ { i, old } か null */
+  /**
+   * 見出しの字 → 15か月の何番目か → { i, old, plain } か null。
+   *   「1月・2月・3月」（plain）は、同じ行に「翌1〜3月」があれば年度の前の 1〜3月・無ければ前の形（12か月）の翌1〜3月（readPlanGrid が決める）。
+   *   0.1.0・0.2.0 の「準備1月」も 1〜3月として読む。
+   */
   function monthOfHead(t) {
     var m;
     if ((m = /^準備(\d{1,2})月$/.exec(t)) && Number(m[1]) >= 1 && Number(m[1]) <= 3) return { i: Number(m[1]) - 1, old: false };
     if ((m = /^翌(\d{1,2})月$/.exec(t)) && Number(m[1]) >= 1 && Number(m[1]) <= 3) return { i: 11 + Number(m[1]), old: false };
-    if ((m = /^(\d{1,2})月$/.exec(t))) { var n = Number(m[1]); if (n >= 4 && n <= 12) return { i: n - 1, old: false }; if (n >= 1 && n <= 3) return { i: 11 + n, old: true }; }
+    if ((m = /^(\d{1,2})月$/.exec(t))) { var n = Number(m[1]); if (n >= 4 && n <= 12) return { i: n - 1, old: false }; if (n >= 1 && n <= 3) return { i: n - 1, old: false, plain: true }; }
     return null;
   }
 
   /**
    * 上げた本の計画の表を読む（見出しの名前で列を決める）→ { rows, problems, ignored, year, exported, oldForm }
-   *   前の形（12か月・準備の列が無い）も読む: 無い月は undefined（＝変えない）
+   *   前の形（4〜翌3月の12か月・1〜3月の列が無い）も読む: 無い月は undefined（＝変えない）
    */
   function readPlanGrid(grid) {
     var headRow = null, col = {}, ignored = [], oldForm = false;
     var headKeys = HEADS.map(headKey);
     for (var r = 1; r <= Math.min(grid.maxRow, 15) && headRow === null; r++) {
-      var found = {}, other = [], old = false;
+      var found = {}, other = [], old = false, plain = [];
       for (var c = 1; c <= grid.maxCol; c++) {
         var v = grid.value(r, c); if (typeof v !== 'string' || !v.trim()) continue;
         var t = headKey(v), hit = false;
         var k = headKeys.indexOf(t);
         if (k >= 0 && found[KEYS[k]] === undefined) { found[KEYS[k]] = c; hit = true; }
         var mh = monthOfHead(t);
-        if (mh && found['m' + mh.i] === undefined) { found['m' + mh.i] = c; hit = true; if (mh.old) old = true; }
+        if (mh && mh.plain) { plain.push({ i: mh.i, c: c }); hit = true; }
+        else if (mh && found['m' + mh.i] === undefined) { found['m' + mh.i] = c; hit = true; if (mh.old) old = true; }
         if (!hit && CALC_HEADS.indexOf(t) < 0) other.push(String(v).trim().slice(0, 20));
       }
+      var withNext = found.m12 !== undefined || found.m13 !== undefined || found.m14 !== undefined;   // 「翌1〜3月」がある＝15か月の形
+      plain.forEach(function (x) { var i = withNext ? x.i : 12 + x.i; if (found['m' + i] === undefined) { found['m' + i] = x.c; if (!withNext) old = true; } });
       if (found.name !== undefined && found.jan !== undefined) { headRow = r; col = found; ignored = other; oldForm = old; }
     }
     if (headRow === null) return { rows: [], problems: ['見出しの行（JAN・品名）が見つかりません。画面で落とした Excel を使ってください。'], ignored: [] };
@@ -345,7 +353,7 @@
       });
       for (var mm = 0; mm < NM; mm++) {
         var cm = col['m' + mm];
-        if (cm === undefined) { row.months.push(undefined); continue; }  // 前の形: 準備の月の列が無い＝変えない
+        if (cm === undefined) { row.months.push(undefined); continue; }  // 前の形: 1〜3月の列が無い＝変えない
         if (grid.formula(rr, cm) !== null) { row.formulas.push(PERIOD[mm].label); row.months.push(null); any = true; continue; }
         var v3 = grid.value(rr, cm); row.months.push(v3); if (v3 !== null && v3 !== '' && v3 !== 0) any = true;
       }
