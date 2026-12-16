@@ -1,0 +1,989 @@
+// 計画実行の部屋（段1）: 1 計画を書く ・ 2 段取り表 ・ 管理（管理者だけ）。KeikakuRoom.mount({ api, data, els, now, hooks })
+//   画面に入れる字は、すべて textContent・value で入れる（HTML として入れない）。
+//   入力は保存ボタンなしの自動保存（手が止まって 0.7 秒・欄を離れたらすぐ・日付と進み具合は選んだらすぐ）。打っている間は表を描き直さない。
+//   保存は1件ずつ列に並べて送る（窓口は ScriptLock）。同じ送りは1回だけ効く（opId）。前の値（before）と版で食い違いを止める。
+//   だれが何をできるかは窓口が毎回確かめる（画面の読むだけの欄は目印だけ）。
+(function (root) {
+  'use strict';
+  var P = root.PlanCore, SN = root.SearchNorm || null;
+  var R = null;
+
+  // ---------------- 小さな道具 ----------------
+  function el(tag, a) {
+    var e = document.createElement(tag);
+    if (a) Object.keys(a).forEach(function (k) {
+      var v = a[k];
+      if (v === undefined || v === null || v === false) return;
+      if (k === 'text') e.textContent = String(v);
+      else if (k === 'class') e.className = v;
+      else if (k === 'on') Object.keys(v).forEach(function (ev) { e.addEventListener(ev, v[ev]); });
+      else if (k === 'style') Object.keys(v).forEach(function (s) { e.style[s] = v[s]; });
+      else if (k === 'value') e.value = v;
+      else e.setAttribute(k, v === true ? '' : String(v));
+    });
+    for (var i = 2; i < arguments.length; i++) add(e, arguments[i]);
+    return e;
+  }
+  function add(e, c) {
+    if (c === null || c === undefined || c === false) return;
+    if (Array.isArray(c)) { c.forEach(function (x) { add(e, x); }); return; }
+    e.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
+  }
+  function clear(n) { while (n && n.firstChild) n.removeChild(n.firstChild); }
+  function $(sel, ctx) { return (ctx || document).querySelector(sel); }
+  function $$(sel, ctx) { return Array.prototype.slice.call((ctx || document).querySelectorAll(sel)); }
+  function newOpId() { var a = new Uint8Array(8); crypto.getRandomValues(a); return 'op' + Date.now().toString(36) + Array.prototype.map.call(a, function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }
+  function userErr(msg) { var e = new Error(msg); e.userMessage = msg; return e; }
+  function cleanText(v) { return P.nfkc(v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim(); }
+  function hm() { var d = new Date(); return (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); }
+  function spinEl() { return el('span', { class: 'spin', 'aria-hidden': 'true' }); }
+  /** 待ちの印（動く輪＋字）を host の中に出す。8 秒を超えたら「時間がかかっています」 */
+  function waitIn(host, text) {
+    var s = el('span', { class: 'inwait', role: 'status' }, spinEl(), el('span', { text: text }));
+    host.appendChild(s);
+    var t = setTimeout(function () { s.lastChild.textContent = text + '（時間がかかっています。通信を確かめています）'; }, 8000);
+    return { end: function () { clearTimeout(t); if (s.parentNode) s.parentNode.removeChild(s); } };
+  }
+  /** 押した釦の中に待ちの印（押せなくする） */
+  function btnWait(btn, text) {
+    var label = btn.textContent; btn.disabled = true; clear(btn); btn.appendChild(spinEl()); btn.appendChild(document.createTextNode(text));
+    var t = setTimeout(function () { btn.lastChild.textContent = text + '（時間がかかっています）'; }, 8000);
+    return { end: function () { clearTimeout(t); btn.disabled = false; btn.textContent = label; } };
+  }
+  /** 押した所のすぐ下に字を出す（5 秒） */
+  function pop(anchor, msg, good) {
+    $$('.pop').forEach(function (x) { x.remove(); });
+    if (!anchor || !anchor.getBoundingClientRect) return;
+    var r = anchor.getBoundingClientRect();
+    var d = el('div', { class: 'pop' + (good ? ' ok' : ''), role: good ? 'status' : 'alert', text: msg });
+    d.style.left = Math.max(8, Math.min(window.scrollX + r.left, window.scrollX + document.documentElement.clientWidth - 330)) + 'px';
+    d.style.top = (window.scrollY + r.bottom + 4) + 'px';
+    document.body.appendChild(d);
+    setTimeout(function () { d.remove(); }, 5000);
+  }
+
+  // ---------------- データ ----------------
+  function meta() { return R.D.meta; }
+  function year() { return R.D.meta.year; }
+  function me() { return R.D.me; }
+  function canWrite(dept) { var m = me(); return !!m.canWrite && m.write.indexOf(dept) >= 0; }
+  function deptNames() { return meta().depts.map(function (d) { return d.name; }).filter(function (n) { return me().read.indexOf(n) >= 0; }); }
+  function deptColor(n) { return P.DEPT_COLORS[n] || { bg: '#fff', accent: '#94a3b8' }; }
+  function inDept(x) { return R.dept === '全部門' || x.dept === R.dept; }
+  function writableInView() { return deptNames().filter(function (n) { return (R.dept === '全部門' || R.dept === n) && canWrite(n); }); }
+  function setData(d) {
+    R.D = d;
+    R.byId = Object.create(null); d.items.forEach(function (it) { R.byId[it.id] = it; });
+    R.stepById = Object.create(null); d.steps.forEach(function (s) { R.stepById[s.id] = s; });
+    R.deptMeta = Object.create(null); d.meta.depts.forEach(function (x) { R.deptMeta[x.name] = x; });
+    if (R.dept !== '全部門' && deptNames().indexOf(R.dept) < 0) R.dept = '全部門';
+    if (R.dept === '全部門' && deptNames().length === 1) R.dept = deptNames()[0];
+  }
+
+  // ---------------- 保存の表示（右上）と保存の列（1件ずつ送る） ----------------
+  var queue = Promise.resolve(), pending = 0, failed = false;
+  function saveState(kind, text) {
+    var s = R && R.els.save; if (!s) return;
+    s.className = 'savest' + (kind ? ' ' + kind : ''); clear(s);
+    if (kind === 'busy') s.appendChild(spinEl());
+    s.appendChild(document.createTextNode(text));
+  }
+  function enqueue(fn) {
+    pending++; saveState('busy', '保存中…');
+    var p = queue.then(fn).then(function (r) { failed = !!(r && r.ok === false && !r.conflict); return r; }, function (e) { failed = true; throw e; });
+    queue = p.then(done, done);
+    function done() { pending--; if (!pending) saveState(failed ? 'ng' : '', failed ? '⚠ 直せなかった所があります' : '✓ 自動保存 ' + hm()); }
+    return p;
+  }
+  function schedule(inp, fn) { clearTimeout(inp._t); R.timers.add(inp); inp._t = setTimeout(function () { R.timers.delete(inp); fn(inp); }, 700); }
+  /** 待っている欄を、いますぐ送る（画面を替える・Excel を落とす・上げる前） */
+  function flushAll() {
+    Array.from(R.timers).forEach(function (inp) { clearTimeout(inp._t); R.timers.delete(inp); if (inp._flush) inp._flush(inp); });
+    return queue;
+  }
+  function unsaved() { return pending > 0 || (R && R.timers.size > 0); }
+
+  // ---------------- 探す（_共通 の探す欄の写し: かな・カナ・ローマ字・漢字の読み・全角半角のゆれを吸収） ----------------
+  function keyOf(id, src) {
+    var k = R.keys[id];
+    if (!k || k.src !== src) { k = R.keys[id] = { src: src, k: SN ? SN.key(src) : null, plain: P.nfkc(src).toLowerCase() }; }
+    return k;
+  }
+  function query() {
+    var q = (R.q || '').trim(); var nq = P.nfkc(q).toLowerCase();
+    return { q: q, nq: nq, terms: q && SN ? SN.terms(q) : null, digits: /^\d{3,}$/.test(nq) ? nq : null };
+  }
+  function hitQ(Q, id, src) { if (!Q.q) return true; var k = keyOf(id, src); return Q.terms ? SN.hit(k.k, Q.terms) : k.plain.indexOf(Q.nq) >= 0; }
+  function filteredItems() {
+    var Q = query();
+    return R.D.items.filter(function (it) {
+      if (!inDept(it)) return false;
+      if (!Q.q) return true;
+      if (Q.digits && String(it.jan).indexOf(Q.digits) >= 0) return true;
+      return hitQ(Q, it.id, [it.name, it.cat, it.maker, it.spec, it.jan].join(' '));
+    });
+  }
+  function filteredSteps() {
+    var Q = query(); var idx = R.stepFilter === 'month' ? P.stepsThisMonth([], year(), R.now).idx : -1;
+    return R.D.steps.filter(function (s) {
+      if (!inDept(s)) return false;
+      if (idx >= 0) { var mm = P.stepMonths(s, year()); if (mm.prep.indexOf(idx) < 0 && mm.exec.indexOf(idx) < 0) return false; }
+      return hitQ(Q, 's' + s.id, [s.name, s.owner, s.memo, s.guide].join(' '));
+    });
+  }
+  /** 探す鍵は、表を出したあと手の空いた間に作っておく（はじめて探すときに待たせない） */
+  function warmKeys() {
+    if (!SN) return;
+    var list = R.D.items.map(function (it) { return [it.id, [it.name, it.cat, it.maker, it.spec, it.jan].join(' ')]; })
+      .concat(R.D.steps.map(function (s) { return ['s' + s.id, [s.name, s.owner, s.memo, s.guide].join(' ')]; }));
+    var i = 0;
+    (function step() { var t0 = performance.now(); while (i < list.length && performance.now() - t0 < 12) { keyOf(list[i][0], list[i][1]); i++; } if (i < list.length) setTimeout(step, 30); })();
+  }
+
+  // ---------------- 画面の木・部門・いまの1行 ----------------
+  var VIEWS = [
+    { id: 'plan', no: '1', name: '計画を書く' },
+    { id: 'steps', no: '2', name: '段取り表' },
+    { id: 'alloc', no: '3', name: '店への割り振り', later: true },
+    { id: 'prog', no: '4', name: '進み具合', later: true },
+    { id: 'admin', no: '管', name: '管理', admin: true }
+  ];
+  function validView(v) { return VIEWS.some(function (x) { return x.id === v && !x.later && (!x.admin || (R && R.D && me().admin)); }); }
+  function renderSide() {
+    var t = R.els.tree; clear(t);
+    VIEWS.forEach(function (v) {
+      if (v.admin && !me().admin) return;
+      var on = v.id === R.view;
+      t.appendChild(el('a', { href: v.later ? null : '#' + v.id, 'data-view': v.later ? null : v.id, class: (on ? 'on' : '') + (v.later ? ' later' : ''), 'aria-current': on ? 'page' : null, 'aria-disabled': v.later ? 'true' : null, title: v.later ? '次の段（段2）で作ります' : null },
+        el('span', { class: 'no', text: v.no }), v.name, on ? el('span', { class: 'here', text: 'いまここ' }) : v.later ? el('span', { class: 'cnt', text: '段2で' }) : null));
+    });
+    var d = R.els.depts; clear(d);
+    var names = deptNames(); var list = names.length > 1 ? ['全部門'].concat(names) : names;
+    var src = R.view === 'steps' ? R.D.steps : R.D.items;
+    list.forEach(function (n) {
+      var on = n === R.dept; var c = deptColor(n);
+      var no = el('span', { class: 'no', text: n === '全部門' ? '全' : n.charAt(0) });
+      if (n !== '全部門') { no.style.background = c.bg; no.style.color = c.accent; }
+      var cnt = n === '全部門' ? src.length : src.filter(function (x) { return x.dept === n; }).length;
+      d.appendChild(el('a', { href: '#', 'data-dept': n, class: on ? 'on' : null, 'aria-current': on ? 'true' : null }, no, n, el('span', { class: 'cnt', text: String(cnt) })));
+    });
+  }
+  function renderNow() {
+    var box = R.els.now; clear(box); box.hidden = false;
+    var y = year(); var ph = P.phaseOf(y, R.now);
+    var steps = R.D.steps.filter(inDept);
+    var tm = P.stepsThisMonth(steps, y, R.now);
+    var pill = { before: '準備の前', prep: '準備の月', ops: '運用の月', after: '期間の後' }[ph.kind];
+    box.appendChild(el('span', { class: 'ph' }, el('span', { class: 'pill ' + ph.kind, text: pill }), ph.text));
+    if (tm.idx < 0) return;
+    var tot = tm.done + tm.remain;
+    var bar = el('span', { class: 'bar', 'aria-hidden': 'true' }, el('i')); bar.firstChild.style.width = (tot ? Math.round(tm.done / tot * 100) : 0) + '%';
+    box.appendChild(el('span', { class: 'tile', id: 'nowSteps' }, tm.label + 'の段取り' + (R.dept !== '全部門' ? '（' + R.dept + '）' : ''), ' 済み', el('b', { class: 'done', text: String(tm.done) }), '残り', el('b', { text: String(tm.remain) }), bar));
+    box.appendChild(el('button', { type: 'button', class: 'btn sm', id: 'nowGo', text: '今月の段取りを見る' }));
+  }
+  function setYearHead() { var y = year(); R.els.year.textContent = meta().label + '（' + y + '/1〜' + (y + 1) + '/3）'; R.els.year.title = y + '年1月〜' + (y + 1) + '年3月（準備1〜3月＋運用4月〜翌3月）'; }
+
+  // ---------------- 画面の切り替え・戻る・TOP ----------------
+  function go(view, o) {
+    o = o || {};
+    if (!validView(view)) view = 'plan';
+    flushAll();
+    var st = history.state || {}; var d = st.d || 0;
+    if (view !== R.view) history.pushState({ v: view, d: d + 1 }, '', '#' + view);
+    R.view = view; render(); window.scrollTo(0, 0); navState();
+  }
+  function navState() {
+    var st = history.state || {};
+    R.els.back.disabled = !(st.d > 0);
+    R.els.backText.textContent = st.fg ? ' 利用ガイドに戻る' : ' ひとつ前に戻る';
+    R.els.back.setAttribute('aria-label', st.fg ? '利用ガイドに戻る' : 'ひとつ前に戻る');
+  }
+  function onPop(e) {
+    var st = e.state;
+    var v = st && st.v ? st.v : (location.hash || '').slice(1);
+    flushAll();
+    if (!validView(v)) v = 'plan';
+    if (v !== R.view) { R.view = v; render(); }
+    navState();
+    if (st && st.g && R.hooks.openGuide) {
+      var g = st.g, gs = st.gs; var rest = Object.assign({}, st); delete rest.g; delete rest.gs;
+      history.replaceState(rest, '', location.hash);
+      R.hooks.openGuide(g, gs);
+    }
+  }
+  /** 利用ガイドから、その画面のその場所へ（着いた所を光らせる・「利用ガイドに戻る」で元の節へ） */
+  function jump(target, guideSec, guideScroll) {
+    flushAll();
+    var st = history.state || { v: R.view, d: 0 };
+    history.replaceState(Object.assign({}, st, { g: guideSec, gs: guideScroll }), '', location.hash);
+    var view = { plan: 'plan', xout: 'plan', xin: 'plan', steps: 'steps', admin: 'admin', now: R.view === 'admin' ? 'plan' : R.view }[target] || 'plan';
+    if (!validView(view)) view = 'plan';
+    history.pushState({ v: view, d: (st.d || 0) + 1, fg: 1 }, '', '#' + view);
+    R.view = view; render(); navState();
+    var t = target === 'xout' ? $('#xOut') : target === 'xin' ? $('#xInL') : target === 'now' ? R.els.now : ($('.tbl-wrap', R.el) || R.el);
+    if (!t) return;
+    window.scrollTo(0, Math.max(0, t.getBoundingClientRect().top + window.scrollY - 140));
+    t.classList.remove('flash'); void t.offsetWidth; t.classList.add('flash');
+    setTimeout(function () { t.classList.remove('flash'); }, 10500);
+  }
+  function toTop() { window.scrollTo(0, 0); $$('.tbl-wrap', R.el).forEach(function (w) { w.scrollTop = 0; }); }
+
+  function render() {
+    $$('.pop').forEach(function (x) { x.remove(); });
+    R.token++;
+    renderSide(); renderNow(); setYearHead();
+    clear(R.el);
+    if (R.view === 'steps') renderSteps(); else if (R.view === 'admin') renderAdmin(); else renderPlan();
+  }
+  /** 行が多い表は、見える上の 60 行をすぐ描き、残りは 150 行ずつ次の手番で足す（描き直しが来たらやめる） */
+  function renderRows(tb, list, build, after) {
+    var tok = R.token, i = 0;
+    R.renderDone = false;
+    function step(n) {
+      if (tok !== R.token) return;
+      var frag = document.createDocumentFragment();
+      for (var k = 0; k < n && i < list.length; k++, i++) frag.appendChild(build(list[i]));
+      tb.appendChild(frag);
+      if (i < list.length) { tb.setAttribute('aria-busy', 'true'); setTimeout(function () { step(100); }, 0); return; }
+      tb.removeAttribute('aria-busy');
+      if (after) after();
+      R.renderDone = true;
+      if (!R.warmed) { R.warmed = true; setTimeout(function () { getTemplate().catch(function () { /* 落とすときに、もう一度読む */ }); warmKeys(); }, 1500); }
+      if (R.hooks.onRendered) R.hooks.onRendered(R.view);
+    }
+    step(25);                                        // 見える所の行を先に（残りは次の手番で）
+  }
+  function hintText(n, unit) {
+    return meta().label + '・' + (R.dept === '全部門' ? '全部門' : R.dept) + '・' + n + ' ' + unit + (R.q ? '（「' + R.q + '」で探した）' : '') + (me().canWrite ? '' : '・見るだけ');
+  }
+  function fileButtons() {
+    var out = [el('button', { type: 'button', class: 'btn', id: 'xOut', text: 'Excel を落とす', title: 'いまの中身の入った Excel（計画と段取りの2枚）' })];
+    if (me().canWrite) out.push(el('label', { class: 'btn', id: 'xInL', tabindex: '0', role: 'button', title: '書いた Excel を選ぶと、すぐ下に見比べが出ます（まだ入りません）' }, 'Excel を上げる', el('input', { type: 'file', id: 'xIn', accept: '.xlsx', hidden: true })));
+    return out;
+  }
+  function bindFileButtons() {
+    var xo = $('#xOut'); if (xo) xo.addEventListener('click', exportExcel);
+    var xi = $('#xIn'), xl = $('#xInL');
+    if (xi) xi.addEventListener('change', function () { var f = xi.files && xi.files[0]; xi.value = ''; if (f) upload(f); });
+    if (xl) xl.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); xi.click(); } });
+  }
+
+  // =================================================================== 1. 計画を書く
+  var TEXTF = { name: 1, cat: 1, maker: 1, spec: 1 };
+  function valOf(it, f) { return /^m\d+$/.test(f) ? (it.months[Number(f.slice(1))] || 0) : (it[f] === undefined ? null : it[f]); }
+  function setValOf(it, f, v) { if (/^m\d+$/.test(f)) it.months[Number(f.slice(1))] = v; else it[f] = v; }
+  function sameV(a, b) { a = a === '' || a === undefined ? null : a; b = b === '' || b === undefined ? null : b; return a === b || (a !== null && b !== null && String(a) === String(b)); }
+  function showV(f, v) {
+    if (TEXTF[f]) return v === null || v === undefined ? '' : String(v);
+    if (f === 'loss') return v === null || v === undefined ? '' : String(v);
+    if (f === 'price' || f === 'cost') return v === null || v === undefined ? '' : P.fmt(v);
+    return v ? P.fmt(v) : '';
+  }
+  function fieldLabel(f) { return /^m\d+$/.test(f) ? P.PERIOD[Number(f.slice(1))].label : ({ name: '品名', cat: '分類', maker: 'メーカー', spec: '規格', price: '平均売価', cost: '納価', loss: 'ロス率' })[f]; }
+
+  function renderPlan() {
+    var list = filteredItems(); R.shown = list;
+    var w = me().canWrite;
+    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '1. 計画を書く' }), el('span', { class: 'hint', id: 'planHint', text: hintText(list.length, '品') }), el('span', { class: 'sp' }), fileButtons()));
+    R.el.appendChild(el('div', { class: 'legend' },
+      el('span', null, el('span', { class: 'sw pc' }), '準備の月（1〜3月・空でよい）'),
+      el('span', { text: '年計・売上・粗利は運用の12か月（4月〜翌3月）だけ・金額は千円' }),
+      el('span', null, el('span', { class: 'sw loss' }), '生鮮でロス率が空'),
+      w ? el('span', { text: '手を止めると自動保存・Enter で下の行へ' }) : null));
+    R.stageEl = el('div', { id: 'stage' }); R.el.appendChild(R.stageEl);
+    var table = el('table', { class: 'g', id: 'tPlan' });
+    table.appendChild(planHead(w));
+    var tb = el('tbody'); table.appendChild(tb);
+    R.el.appendChild(el('div', { class: 'tbl-wrap', id: 'planWrap' }, table));
+    var blankDepts = writableInView();
+    if (!list.length && !blankDepts.length) R.el.appendChild(el('p', { class: 'empty', text: R.q ? '当てはまる単品がありません。探す字を消すか、部門を「全部門」にしてください。' : 'まだ単品がありません。' }));
+    bindFileButtons();
+    bindPlanTable(tb);
+    R.rowTpl = planRowTpl(w);
+    renderRows(tb, list, planRow, function () { if (blankDepts.length) tb.appendChild(blankPlanRow(blankDepts)); updateTotals(); });
+    updateTotals();
+    if (R.stage) showStage();
+  }
+  function th2(a, b, cls) { return el('th', { class: cls || null }, a, b ? el('span', { class: 'unit', text: b }) : null); }
+  function planHead(w) {
+    var thead = el('thead'); var tr = el('tr', { class: 'hd' });
+    tr.appendChild(el('th', { class: 'stick l' }, '品名', el('span', { class: 'unit', text: '部門・JAN・規格' })));
+    tr.appendChild(th2('平均売価', '円')); tr.appendChild(th2('納価', '円')); tr.appendChild(th2('ロス率', '%'));
+    P.PERIOD.forEach(function (p, i) { tr.appendChild(el('th', { class: i < P.OPS_FROM ? 'p' : null }, el('span', { class: 'sm', text: i < P.OPS_FROM ? '準備' : i >= 12 ? '翌' : ' ' }), p.m + '月')); });
+    tr.appendChild(th2('年計', '数量')); tr.appendChild(th2('売上計画', '千円')); tr.appendChild(th2('粗利計画', '千円'));
+    tr.appendChild(el('th', { text: '分類' })); tr.appendChild(el('th', { text: 'メーカー' })); tr.appendChild(el('th', { text: '規格' }));
+    if (w) tr.appendChild(el('th', { text: '消す' }));
+    thead.appendChild(tr);
+    var tot = el('tr', { class: 'tot' });
+    tot.appendChild(el('th', { class: 'stick l', id: 'totName', text: '計' }));
+    tot.appendChild(el('th')); tot.appendChild(el('th')); tot.appendChild(el('th'));
+    for (var m = 0; m < P.NM; m++) tot.appendChild(el('th', { class: 'num' + (m < P.OPS_FROM ? ' p' : ''), 'data-t': 'm' + m }));
+    tot.appendChild(el('th', { class: 'num', 'data-t': 'qty' })); tot.appendChild(el('th', { class: 'num', 'data-t': 'sales' })); tot.appendChild(el('th', { class: 'num', 'data-t': 'gross' }));
+    tot.appendChild(el('th')); tot.appendChild(el('th')); tot.appendChild(el('th'));
+    if (w) tot.appendChild(el('th'));
+    thead.appendChild(tot);
+    return thead;
+  }
+  /** 行の形を1回だけ作り、行ごとに写して値を入れる（描く速さ） */
+  function planRowTpl(w) {
+    var tr = el('tr');
+    tr.appendChild(el('td', { class: 'stick nm l' }));
+    ['price', 'cost', 'loss'].forEach(function (f) { tr.appendChild(el('td', null, el('input', { class: 'n', 'data-f': f, inputmode: f === 'loss' ? 'decimal' : 'numeric', autocomplete: 'off' }))); });
+    for (var m = 0; m < P.NM; m++) tr.appendChild(el('td', { class: m < P.OPS_FROM ? 'p' : null }, el('input', { class: 'n', 'data-f': 'm' + m, inputmode: 'numeric', autocomplete: 'off' })));
+    tr.appendChild(el('td', { class: 'num', 'data-k': 'qty' })); tr.appendChild(el('td', { class: 'num', 'data-k': 'sales' })); tr.appendChild(el('td', { class: 'num', 'data-k': 'gross' }));
+    ['cat', 'maker', 'spec'].forEach(function (f) { tr.appendChild(el('td', { class: 'l' }, el('input', { class: 't', 'data-f': f, autocomplete: 'off' }))); });
+    if (w) tr.appendChild(el('td', { class: 'l' }, el('button', { type: 'button', class: 'rm', text: '消す' })));
+    return tr;
+  }
+  function planRow(it) {
+    var tr = R.rowTpl.cloneNode(true); var w = canWrite(it.dept);
+    tr.setAttribute('data-id', it.id);
+    var nm = tr.firstChild; nm.style.borderLeft = '5px solid ' + deptColor(it.dept).accent;
+    if (w) { var ni = el('input', { class: 't', 'data-f': 'name', autocomplete: 'off', 'aria-label': '品名', value: it.name }); ni._o = it.name; nm.appendChild(ni); }
+    else nm.appendChild(el('b', { text: it.name }));
+    nm.appendChild(el('span', { class: 'sub', text: it.dept + '・' + it.jan + (it.spec ? '・' + it.spec : '') }));
+    var ins = tr.getElementsByTagName('input');
+    for (var i = 0; i < ins.length; i++) {
+      var inp = ins[i], f = inp.getAttribute('data-f');
+      if (f === 'name') continue;
+      var s = showV(f, valOf(it, f)); inp.value = s; inp._o = s;
+      inp.setAttribute('aria-label', it.name + ' ' + fieldLabel(f));
+      if (!w) inp.readOnly = true;
+    }
+    if (!w) { var rb = tr.querySelector('button.rm'); if (rb) rb.remove(); }
+    refreshRow(tr, it);
+    return tr;
+  }
+  function refreshRow(tr, it) {
+    var c = P.calc(it);
+    var q = tr.querySelector('td[data-k="qty"]'), s = tr.querySelector('td[data-k="sales"]'), g = tr.querySelector('td[data-k="gross"]');
+    q.textContent = P.fmt(c.qty); s.textContent = c.sales === null ? '' : P.kyen(c.sales); g.textContent = c.gross === null ? '' : P.kyen(c.gross);
+    g.className = 'num' + (c.gross !== null && c.gross < 0 ? ' bad' : '');
+    var li = tr.querySelector('input[data-f="loss"]');
+    if (li) li.parentNode.classList.toggle('lossng', P.lossMissing(it, R.deptMeta[it.dept] && R.deptMeta[it.dept].fresh));
+  }
+  function syncRow(tr, it) {
+    $$('input[data-f]', tr).forEach(function (inp) { var s = showV(inp.dataset.f, valOf(it, inp.dataset.f)); inp._o = s; if (document.activeElement !== inp) inp.value = s; });
+    refreshRow(tr, it);
+  }
+  var totRaf = 0;
+  function updateTotals() {
+    if (totRaf) return;
+    totRaf = requestAnimationFrame(function () {
+      totRaf = 0;
+      var t = $('#tPlan'); if (!t) return;
+      var ms = []; for (var m = 0; m < P.NM; m++) ms.push(0);
+      var qty = 0, sales = 0, gross = 0, n = 0;
+      (R.shown || []).forEach(function (it) { if (!R.byId[it.id]) return; n++; for (var m2 = 0; m2 < P.NM; m2++) ms[m2] += it.months[m2] || 0; var c = P.calc(it); qty += c.qty; sales += c.sales || 0; gross += c.gross || 0; });
+      $('#totName').textContent = '計（' + n + ' 品）';
+      for (var m3 = 0; m3 < P.NM; m3++) t.querySelector('th[data-t="m' + m3 + '"]').textContent = ms[m3] ? P.fmt(ms[m3]) : '';
+      t.querySelector('th[data-t="qty"]').textContent = P.fmt(qty);
+      t.querySelector('th[data-t="sales"]').textContent = P.kyen(sales);
+      var gt = t.querySelector('th[data-t="gross"]'); gt.textContent = P.kyen(gross); gt.className = 'num' + (gross < 0 ? ' bad' : '');
+    });
+  }
+  function moveDown(inp, dir) {
+    var td = inp.closest('td'), tr = td.parentNode, col = Array.prototype.indexOf.call(tr.children, td);
+    var t = dir > 0 ? tr.nextElementSibling : tr.previousElementSibling;
+    while (t) { var c = t.children[col]; var n = c && c.querySelector('input:not([readonly]):not([disabled]),select:not([disabled])'); if (n) { n.focus(); return; } t = dir > 0 ? t.nextElementSibling : t.previousElementSibling; }
+  }
+  function bindPlanTable(tb) {
+    tb.addEventListener('focusin', function (e) { var t = e.target; if (t.tagName === 'INPUT' && t.classList.contains('n') && !t.readOnly) t.select(); });
+    tb.addEventListener('input', function (e) {
+      var t = e.target; if (t.readOnly) return;
+      if (t.dataset.b) { blankPlanInput(); return; }
+      if (t.dataset.f) { t._flush = flushPlan; schedule(t, flushPlan); }
+    });
+    tb.addEventListener('focusout', function (e) {
+      var t = e.target;
+      if (t.dataset.b) { var to = e.relatedTarget; if (!(to && to.closest && to.closest('tr.blank'))) setTimeout(function () { tryAddItem(true); }, 0); return; }
+      if (t.dataset.f && !t.readOnly) flushPlan(t);
+    });
+    tb.addEventListener('keydown', function (e) {
+      var t = e.target; if (t.tagName !== 'INPUT') return;
+      if (e.key === 'Enter') { e.preventDefault(); if (t.dataset.b) { tryAddItem(true); return; } if (!t.readOnly) flushPlan(t); moveDown(t, e.shiftKey ? -1 : 1); }
+      else if (e.key === 'Escape' && t.dataset.f && t._o !== undefined) { clearTimeout(t._t); R.timers.delete(t); t.value = t._o; }
+    });
+    tb.addEventListener('click', function (e) { var b = e.target.closest('button.rm'); if (b) removeClick(b, 'item'); });
+  }
+  function flushPlan(inp) {
+    clearTimeout(inp._t); R.timers.delete(inp);
+    if (inp._o === undefined || inp.value === inp._o) return;
+    var tr = inp.closest('tr'); var it = tr && R.byId[tr.dataset.id]; if (!it) return;
+    var f = inp.dataset.f, v;
+    function bad(msg) { pop(inp, msg); inp.value = inp._o; }
+    if (TEXTF[f]) {
+      v = cleanText(inp.value);
+      if (f === 'name' && !v) return bad('品名を空にはできません');
+      var max = meta().limits.text[f]; if (v.length > max) return bad(fieldLabel(f) + 'は ' + max + ' 字までです');
+    } else {
+      var r = P.readNum(inp.value, f === 'loss' ? 'loss' : (f === 'price' || f === 'cost') ? 'yen' : 'qty');
+      if (!r.ok) return bad(r.msg);
+      v = r.value;
+    }
+    var shown = showV(f, v);
+    if (document.activeElement !== inp) inp.value = shown;
+    var before = valOf(it, f);
+    if (sameV(before, v)) { inp._o = shown; return; }
+    var prev = inp._o; inp._o = shown;
+    setValOf(it, f, v); refreshRow(tr, it); updateTotals();
+    var opId = newOpId();
+    function revert(msg) {
+      if (sameV(valOf(it, f), v)) setValOf(it, f, before);
+      if (inp._o === shown) { inp._o = prev; if (document.activeElement !== inp) inp.value = prev; }
+      refreshRow(tr, it); updateTotals(); pop(inp, msg);
+    }
+    enqueue(function () { return R.api('saveCell', { id: it.id, field: f, value: v, before: before, opId: opId }); }).then(function (res) {
+      if (res && res.ok) {
+        it.ver = res.item.ver; it.at = res.item.at; if (res.item.by) it.by = res.item.by;
+        var sv = valOf(res.item, f);
+        if (sameV(valOf(it, f), v) && !sameV(sv, v)) { setValOf(it, f, sv); var s2 = showV(f, sv); if (inp._o === shown) { inp._o = s2; if (document.activeElement !== inp) inp.value = s2; } refreshRow(tr, it); updateTotals(); }
+      } else if (res && res.conflict) {
+        Object.assign(it, res.item); syncRow(tr, it); updateTotals(); pop(inp, res.message || 'ほかの人が先に直していました。いまの値にしました。');
+      } else revert((res && res.message) || '保存できませんでした');
+    }, function (e) { revert(e.message || '保存できませんでした'); if (e.code === 'GONE') { tr.remove(); delete R.byId[it.id]; } });
+  }
+  // ---- いちばん下の空いた行（品名と JAN を入れると行になる） ----
+  function blankPlanRow(depts) {
+    var tr = el('tr', { class: 'blank' });
+    var sel = depts.length > 1 ? el('select', { id: 'nbDept', 'data-b': 'dept', 'aria-label': '新しい単品の部門' }, depts.map(function (d) { return el('option', { value: d, text: d }); })) : el('span', { id: 'nbDeptFix', 'data-dept': depts[0], text: depts[0] });
+    tr.appendChild(el('td', { class: 'stick nm l' },
+      el('input', { class: 't', id: 'nbName', 'data-b': 'name', placeholder: '新しい単品の品名', 'aria-label': '新しい単品の品名', autocomplete: 'off' }),
+      el('span', { class: 'sub' }, el('input', { class: 't', id: 'nbJan', 'data-b': 'jan', placeholder: 'JAN（8けたか13けた）', inputmode: 'numeric', 'aria-label': '新しい単品の JAN', autocomplete: 'off', style: { marginTop: '3px', fontWeight: '400' } }), ' ', sel)));
+    tr.appendChild(el('td', null, el('input', { class: 'n', id: 'nbPrice', 'data-b': 'price', inputmode: 'numeric', 'aria-label': '新しい単品の平均売価', autocomplete: 'off' })));
+    tr.appendChild(el('td', null, el('input', { class: 'n', id: 'nbCost', 'data-b': 'cost', inputmode: 'numeric', 'aria-label': '新しい単品の納価', autocomplete: 'off' })));
+    tr.appendChild(el('td', null, el('input', { class: 'n', id: 'nbLoss', 'data-b': 'loss', inputmode: 'decimal', 'aria-label': '新しい単品のロス率', autocomplete: 'off' })));
+    tr.appendChild(el('td', { class: 'msg', colspan: String(P.NM + 6 + (me().canWrite ? 1 : 0)), text: '← 品名と JAN を入れると行になります（月の数量はそのあと入れます）。' }));
+    return tr;
+  }
+  var blankT = null;
+  function blankPlanInput() { clearTimeout(blankT); blankT = setTimeout(function () { tryAddItem(false); }, 700); }
+  function tryAddItem(fromBlur) {
+    clearTimeout(blankT);
+    var nmI = $('#nbName'), janI = $('#nbJan'); if (!nmI || R.adding) return;
+    var name = cleanText(nmI.value), jan = P.janOf(janI.value);
+    if (!name || !jan) { if (fromBlur && (name || jan)) pop(name ? janI : nmI, name ? 'JAN を入れると行になります' : '品名を入れると行になります', true); return; }
+    if (!P.janOk(jan)) { if (fromBlur) pop(janI, 'JAN の桁か確かめの数字が合いません（8けたか13けた）'); return; }
+    if (name.length > meta().limits.text.name) { pop(nmI, '品名は ' + meta().limits.text.name + ' 字までです'); return; }
+    var pr = P.readNum($('#nbPrice').value, 'yen'), co = P.readNum($('#nbCost').value, 'yen'), lo = P.readNum($('#nbLoss').value, 'loss');
+    if (!pr.ok || !co.ok || !lo.ok) { pop(!pr.ok ? $('#nbPrice') : !co.ok ? $('#nbCost') : $('#nbLoss'), (!pr.ok ? pr : !co.ok ? co : lo).msg); return; }
+    if (R.D.items.some(function (x) { return x.jan === jan; })) { pop(janI, '同じ JAN の行がもうあります（' + jan + '）'); return; }
+    var dsel = $('#nbDept'), dfix = $('#nbDeptFix'); var dept = dsel ? dsel.value : dfix ? dfix.getAttribute('data-dept') : '';
+    var body = { opId: R.blankOp || (R.blankOp = newOpId()), dept: dept, name: name, jan: jan, price: pr.value, cost: co.value };
+    if (lo.value !== null) body.loss = lo.value;
+    R.adding = true;
+    enqueue(function () { return R.api('addItem', body); }).then(function (r) {
+      R.adding = false;
+      if (!r.ok) { pop(janI, r.message || '足せませんでした'); return; }
+      R.blankOp = null;
+      var it = r.item; if (!R.byId[it.id]) { R.D.items.push(it); R.byId[it.id] = it; if (R.shown) R.shown.push(it); }
+      var blank = $('#tPlan tr.blank'); var row = planRow(it);
+      if (blank) blank.parentNode.insertBefore(row, blank); else $('#tPlan tbody').appendChild(row);
+      ['#nbName', '#nbJan', '#nbPrice', '#nbCost', '#nbLoss'].forEach(function (s) { var x = $(s); if (x) x.value = ''; });
+      updateTotals(); renderSide(); $('#planHint').textContent = hintText(R.shown.length, '品');
+      var first = row.querySelector('input[data-f="m3"]'); if (first) first.focus();
+      pop(row.firstChild, '足しました。月の数量を入れます（4月から）。', true);
+    }, function (e) { R.adding = false; pop(nmI, e.message || '足せませんでした'); });
+  }
+  // ---- 消す（2回押す） ----
+  function removeClick(b, kind) {
+    if (!b.classList.contains('armed')) {
+      b.classList.add('armed'); b.textContent = 'もう一度押すと消す';
+      b._t = setTimeout(function () { b.classList.remove('armed'); b.textContent = '消す'; }, 4000);
+      return;
+    }
+    clearTimeout(b._t); b.disabled = true;
+    var tr = b.closest('tr');
+    if (kind === 'item') {
+      var it = R.byId[tr.dataset.id]; if (!it) return;
+      enqueue(function () { return R.api('removeItem', { id: it.id, ver: it.ver, opId: newOpId() }); }).then(function (r) {
+        if (r.ok) {
+          tr.remove(); delete R.byId[it.id];
+          R.D.items = R.D.items.filter(function (x) { return x.id !== it.id; }); R.shown = (R.shown || []).filter(function (x) { return x.id !== it.id; });
+          updateTotals(); renderSide(); $('#planHint').textContent = hintText(R.shown.length, '品');
+          pop($('#planWrap'), '「' + it.name + '」を消しました（記録に残ります）。', true);
+        } else { b.disabled = false; b.classList.remove('armed'); b.textContent = '消す'; if (r.item) { Object.assign(it, r.item); syncRow(tr, it); } pop(b, r.message || '消せませんでした'); }
+      }, function (e) { b.disabled = false; b.classList.remove('armed'); b.textContent = '消す'; pop(b, e.message); });
+    } else {
+      var s = R.stepById[tr.dataset.sid]; if (!s) return;
+      enqueue(function () { return R.api('removeStep', { id: s.id, ver: s.ver, opId: newOpId() }); }).then(function (r) {
+        if (r.ok) {
+          tr.remove(); delete R.stepById[s.id]; R.D.steps = R.D.steps.filter(function (x) { return x.id !== s.id; });
+          renderSide(); renderNow(); pop($('#stepWrap'), '「' + s.name + '」を消しました（記録に残ります）。', true);
+        } else { b.disabled = false; b.classList.remove('armed'); b.textContent = '消す'; if (r.item) { Object.assign(s, r.item); syncStepRow(tr, s); } pop(b, r.message || '消せませんでした'); }
+      }, function (e) { b.disabled = false; b.classList.remove('armed'); b.textContent = '消す'; pop(b, e.message); });
+    }
+  }
+
+  // =================================================================== 2. 段取り表
+  var PAIR = { pf: 'pt', pt: 'pf', ef: 'et', et: 'ef' };
+  function curIdx() { var ph = P.phaseOf(year(), R.now); return ph.kind === 'before' ? 0 : ph.idx; }
+  function renderSteps() {
+    var list = filteredSteps(); var w = me().canWrite; var y = year();
+    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '2. 段取り表' }), el('span', { class: 'hint', id: 'stepHint', text: hintText(list.length, '項目') }),
+      el('span', { class: 'chips', role: 'group', 'aria-label': '出す行' },
+        el('button', { type: 'button', class: 'chip' + (R.stepFilter !== 'month' ? ' on' : ''), 'data-sf-filter': 'all', 'aria-pressed': String(R.stepFilter !== 'month'), text: '全部' }),
+        el('button', { type: 'button', class: 'chip' + (R.stepFilter === 'month' ? ' on' : ''), 'data-sf-filter': 'month', 'aria-pressed': String(R.stepFilter === 'month'), text: '今月にかかる行' })),
+      el('span', { class: 'sp' }), fileButtons()));
+    R.el.appendChild(el('div', { class: 'legend' },
+      el('span', null, el('span', { class: 'sw prep' }), '準備の期間'), el('span', null, el('span', { class: 'sw exec' }), '実行の期間'),
+      el('span', null, el('span', { class: 'sw std' }), '目安（日付を入れる前・本部の標準の月）'), el('span', { text: '太い枠＝今月' }),
+      w ? el('span', { text: '日付と進み具合は選んだらすぐ保存' }) : null));
+    R.stageEl = el('div', { id: 'stage' }); R.el.appendChild(R.stageEl);
+    var cur = curIdx();
+    var thead = el('thead'), hr = el('tr', { class: 'hd' });
+    hr.appendChild(el('th', { class: 'stick l' }, '実施項目', el('span', { class: 'unit', text: '部門・標準の段' })));
+    hr.appendChild(el('th', { text: '進み具合' }));
+    P.PERIOD.forEach(function (p, i) { hr.appendChild(el('th', { class: 'bd' + (i < P.OPS_FROM ? ' p' : '') + (i === cur ? ' cur' : ''), title: (y + p.yOff) + '年' + p.m + '月' }, el('span', { class: 'sm', text: i < P.OPS_FROM ? '準備' : i >= 12 ? '翌' : ' ' }), p.m + '月')); });
+    ['pf', 'pt', 'ef', 'et'].forEach(function (k) { hr.appendChild(th2(k[0] === 'p' ? '準備' : '実行', k[1] === 'f' ? '開始' : '終了')); });
+    hr.appendChild(el('th', { text: '担当' })); hr.appendChild(el('th', { text: 'メモ' }));
+    if (w) hr.appendChild(el('th', { text: '消す' }));
+    thead.appendChild(hr);
+    var table = el('table', { class: 'g', id: 'tStep' }, thead); var tb = el('tbody'); table.appendChild(tb);
+    R.el.appendChild(el('div', { class: 'tbl-wrap', id: 'stepWrap' }, table));
+    var blankDepts = writableInView();
+    if (!list.length) R.el.appendChild(el('p', { class: 'empty', text: R.stepFilter === 'month' ? '今月にかかる段取りはありません。「全部」で全部の行を出します。' : '当てはまる段取りがありません。' }));
+    bindFileButtons();
+    $$('button[data-sf-filter]', R.el).forEach(function (b) { b.addEventListener('click', function () { R.stepFilter = b.getAttribute('data-sf-filter'); render(); }); });
+    bindStepTable(tb);
+    renderRows(tb, list, stepRow, function () { if (blankDepts.length && R.stepFilter !== 'month') tb.appendChild(blankStepRow(blankDepts)); });
+    if (R.stage) showStage();
+  }
+  /** 帯（15か月）の升を、その場で塗り直す（升は行の形に最初からある） */
+  function bandCells(tr, s, cur) {
+    var mm = P.stepMonths(s, year());
+    var cells = tr.querySelectorAll('td.bd');
+    for (var i = 0; i < cells.length; i++) {
+      var ex = mm.exec.indexOf(i) >= 0, pr = !ex && mm.prep.indexOf(i) >= 0, td = cells[i];
+      td.className = 'bd' + (i === cur ? ' cur' : '');
+      var cls = ex || pr ? (ex ? 'ex' : 'pr') + (mm.std ? ' sd' : '') : '';
+      var ic = td.firstChild;
+      if (!cls) { if (ic) td.removeChild(ic); }
+      else if (ic) ic.className = cls; else td.appendChild(el('i', { class: cls }));
+    }
+  }
+  /** 段取りの行の形を1回だけ作る（行ごとに写して値を入れる・描く速さ） */
+  function stepRowTpl() {
+    var y = year();
+    var tr = el('tr');
+    tr.appendChild(el('td', { class: 'stick nm l' }));
+    tr.appendChild(el('td', null, el('select', { 'data-sf': 'status' }, P.STEP_STATUS.map(function (o) { return el('option', { value: o, text: o }); }))));
+    for (var i = 0; i < P.NM; i++) tr.appendChild(el('td', { class: 'bd' }));
+    ['pf', 'pt', 'ef', 'et'].forEach(function (k) { tr.appendChild(el('td', null, el('input', { type: 'date', class: 'd', 'data-sf': k, min: (y - 1) + '-07-01', max: (y + 1) + '-06-30' }))); });
+    tr.appendChild(el('td', { class: 'own l' }, el('input', { class: 't', 'data-sf': 'owner', autocomplete: 'off', maxlength: String(P.STEP_TEXT_MAX.owner) })));
+    tr.appendChild(el('td', { class: 'memo l' }, el('input', { class: 't', 'data-sf': 'memo', autocomplete: 'off', maxlength: String(P.STEP_TEXT_MAX.memo) })));
+    if (me().canWrite) tr.appendChild(el('td', { class: 'l' }));
+    return tr;
+  }
+  function stepRow(s) {
+    var w = canWrite(s.dept), cur = curIdx();
+    if (!R.stepTpl || R.stepTplYear !== year()) { R.stepTpl = stepRowTpl(); R.stepTplYear = year(); }
+    var tr = R.stepTpl.cloneNode(true);
+    tr.setAttribute('data-sid', s.id);
+    var nm = tr.firstChild; nm.style.borderLeft = '5px solid ' + deptColor(s.dept).accent;
+    if (!s.std && w) { var ni = el('input', { class: 't', 'data-sf': 'name', autocomplete: 'off', 'aria-label': '実施項目', value: s.name, maxlength: String(P.STEP_TEXT_MAX.name) }); ni._o = s.name; nm.appendChild(ni); }
+    else nm.appendChild(el('b', { text: s.name }));
+    if (s.std) nm.appendChild(el('span', { class: 'tag std', text: '標準' }));
+    nm.appendChild(el('span', { class: 'sub', text: s.dept + (s.guide ? '・' + s.guide : '') }));
+    var sel = tr.querySelector('select');
+    sel.value = s.status || '未着手'; sel._o = sel.value; sel.className = 'st' + Math.max(0, P.STEP_STATUS.indexOf(sel.value));
+    sel.setAttribute('aria-label', s.name + ' 進み具合'); if (!w) sel.disabled = true;
+    var ins = tr.getElementsByTagName('input');
+    for (var i = 0; i < ins.length; i++) {
+      var inp = ins[i], f = inp.getAttribute('data-sf'); if (f === 'name') continue;
+      var v = s[f] || ''; inp.value = v; inp._o = v;
+      inp.setAttribute('aria-label', s.name + ' ' + P.STEP_FIELDS[f]);
+      if (!w) inp.readOnly = true;
+    }
+    if (me().canWrite && !s.std && w) tr.lastChild.appendChild(el('button', { type: 'button', class: 'rm', text: '消す' }));
+    bandCells(tr, s, cur);
+    return tr;
+  }
+  function syncStepRow(tr, s) {
+    $$('[data-sf]', tr).forEach(function (inp) { var v = s[inp.dataset.sf] || (inp.dataset.sf === 'status' ? '未着手' : ''); inp._o = v; if (document.activeElement !== inp) inp.value = v; if (inp.tagName === 'SELECT') inp.className = 'st' + Math.max(0, P.STEP_STATUS.indexOf(v)); });
+    bandCells(tr, s, curIdx());
+  }
+  function bindStepTable(tb) {
+    tb.addEventListener('input', function (e) {
+      var t = e.target; if (t.readOnly || t.disabled) return;
+      if (t.dataset.b) { blankStepInput(); return; }
+      if (t.dataset.sf && t.type !== 'date' && t.tagName !== 'SELECT') { t._flush = flushStep; schedule(t, flushStep); }
+    });
+    tb.addEventListener('change', function (e) { var t = e.target; if (t.dataset.sf && (t.type === 'date' || t.tagName === 'SELECT') && !t.readOnly && !t.disabled) flushStep(t); });
+    tb.addEventListener('focusout', function (e) {
+      var t = e.target;
+      if (t.dataset.b) { var to = e.relatedTarget; if (!(to && to.closest && to.closest('tr.blank'))) setTimeout(function () { tryAddStep(true); }, 0); return; }
+      if (t.dataset.sf && !t.readOnly && !t.disabled && t.tagName !== 'SELECT') flushStep(t);
+    });
+    tb.addEventListener('keydown', function (e) {
+      var t = e.target; if (t.tagName !== 'INPUT') return;
+      if (e.key === 'Enter') { e.preventDefault(); if (t.dataset.b) { tryAddStep(true); return; } if (!t.readOnly) flushStep(t); moveDown(t, e.shiftKey ? -1 : 1); }
+      else if (e.key === 'Escape' && t.dataset.sf && t._o !== undefined) { clearTimeout(t._t); R.timers.delete(t); t.value = t._o; }
+    });
+    tb.addEventListener('click', function (e) { var b = e.target.closest('button.rm'); if (b) removeClick(b, 'step'); });
+  }
+  function flushStep(inp) {
+    clearTimeout(inp._t); R.timers.delete(inp);
+    var f = inp.dataset.sf; var tr = inp.closest('tr'); var s = tr && R.stepById[tr.dataset.sid]; if (!s) return;
+    var v = inp.tagName === 'SELECT' || inp.type === 'date' ? (inp.value || '') : cleanText(inp.value);
+    if (v === inp._o) return;
+    function bad(msg) { pop(inp, msg); inp.value = inp._o; }
+    if (f === 'name' && !v) return bad('実施項目を空にはできません');
+    if (P.STEP_TEXT_MAX[f] && v.length > P.STEP_TEXT_MAX[f]) return bad(P.STEP_FIELDS[f] + 'は ' + P.STEP_TEXT_MAX[f] + ' 字までです');
+    if (PAIR[f] && v) {
+      var d = P.readDate(v, year()); if (!d.ok) return bad(d.msg);
+      var o = s[PAIR[f]]; var from = f === 'pf' || f === 'ef' ? v : o, to = f === 'pf' || f === 'ef' ? o : v;
+      if (from && to && from > to) return bad((f[0] === 'p' ? '準備' : '実行') + 'の終了は、開始と同じ日か後にします');
+    }
+    var before = s[f] || (f === 'status' ? '未着手' : '');
+    if (before === v) { inp._o = v; return; }
+    var prev = inp._o; inp._o = v; s[f] = v;
+    if (document.activeElement !== inp && inp.tagName !== 'SELECT') inp.value = v;
+    if (f === 'status') { inp.className = 'st' + Math.max(0, P.STEP_STATUS.indexOf(v)); renderNow(); }
+    if (PAIR[f]) bandCells(tr, s, curIdx());
+    var opId = newOpId();
+    function revert(msg) {
+      if (s[f] === v) s[f] = before;
+      if (inp._o === v) { inp._o = prev; if (document.activeElement !== inp || inp.tagName === 'SELECT') inp.value = prev; }
+      if (f === 'status') { inp.className = 'st' + Math.max(0, P.STEP_STATUS.indexOf(inp.value)); renderNow(); }
+      if (PAIR[f]) bandCells(tr, s, curIdx());
+      pop(inp, msg);
+    }
+    enqueue(function () { return R.api('saveStep', { id: s.id, field: f, value: v, before: before, opId: opId }); }).then(function (res) {
+      if (res && res.ok) {
+        s.ver = res.item.ver; s.at = res.item.at; if (res.item.by) s.by = res.item.by;
+        if (s[f] === v && res.item[f] !== v) { s[f] = res.item[f]; if (inp._o === v) { inp._o = res.item[f]; if (document.activeElement !== inp) inp.value = res.item[f]; } }
+      } else if (res && res.conflict) { Object.assign(s, res.item); syncStepRow(tr, s); renderNow(); pop(inp, res.message || 'ほかの人が先に直していました。いまの値にしました。'); }
+      else revert((res && res.message) || '保存できませんでした');
+    }, function (e) { revert(e.message || '保存できませんでした'); });
+  }
+  function blankStepRow(depts) {
+    var tr = el('tr', { class: 'blank' });
+    var sel = depts.length > 1 ? el('select', { id: 'nsDept', 'data-b': 'dept', 'aria-label': '足す段取りの部門' }, depts.map(function (d) { return el('option', { value: d, text: d }); })) : el('span', { id: 'nsDeptFix', 'data-dept': depts[0], text: depts[0] });
+    tr.appendChild(el('td', { class: 'stick nm l' }, el('input', { class: 't', id: 'nsName', 'data-b': 'name', placeholder: '足す実施項目', 'aria-label': '足す実施項目', autocomplete: 'off', maxlength: String(P.STEP_TEXT_MAX.name) }), el('span', { class: 'sub' }, sel)));
+    tr.appendChild(el('td', { class: 'msg', colspan: String(1 + P.NM + 6 + 1), text: '← 実施項目を入れると行になります（日付・担当はそのあと入れます）。' }));
+    return tr;
+  }
+  var blankST = null;
+  function blankStepInput() { clearTimeout(blankST); blankST = setTimeout(function () { tryAddStep(false); }, 700); }
+  function tryAddStep() {
+    clearTimeout(blankST);
+    var nmI = $('#nsName'); if (!nmI || R.addingStep) return;
+    var name = cleanText(nmI.value); if (!name) return;
+    if (name.length > P.STEP_TEXT_MAX.name) { pop(nmI, '実施項目は ' + P.STEP_TEXT_MAX.name + ' 字までです'); return; }
+    var dsel = $('#nsDept'), dfix = $('#nsDeptFix'); var dept = dsel ? dsel.value : dfix ? dfix.getAttribute('data-dept') : '';
+    var body = { opId: R.blankStepOp || (R.blankStepOp = newOpId()), dept: dept, name: name };
+    R.addingStep = true;
+    enqueue(function () { return R.api('addStep', body); }).then(function (r) {
+      R.addingStep = false;
+      if (!r.ok) { pop(nmI, r.message || '足せませんでした'); return; }
+      R.blankStepOp = null;
+      var s = r.item; if (!R.stepById[s.id]) { R.D.steps.push(s); R.stepById[s.id] = s; }
+      var blank = $('#tStep tr.blank'); var row = stepRow(s);
+      if (blank) blank.parentNode.insertBefore(row, blank); else $('#tStep tbody').appendChild(row);
+      nmI.value = ''; renderSide(); renderNow();
+      var first = row.querySelector('input[data-sf="pf"]'); if (first) first.focus();
+      pop(row.firstChild, '足しました。準備・実行の日付を入れます。', true);
+    }, function (e) { R.addingStep = false; pop(nmI, e.message || '足せませんでした'); });
+  }
+
+  // =================================================================== Excel を落とす
+  var tplBytes = null, tplLoading = null;
+  function getTemplate() { // ひな型は、部品の JSON（XML の字のまま）から、その場で xlsx に組む（組んだ物は覚えておく）
+    if (tplBytes) return Promise.resolve(tplBytes);
+    if (tplLoading) return tplLoading;
+    tplLoading = fetch('xlsx/plan_template.parts.json', { cache: 'no-cache', credentials: 'omit' })
+      .then(function (r) { if (!r.ok) throw null; return r.json(); })
+      .then(function (parts) { return root.YakuinZip.writeZip(P.templateFiles(parts)); })
+      .then(function (b) { tplBytes = b; return b; }, function (e) { tplLoading = null; if (e && e.userMessage) throw e; throw userErr('ひな型を読めません。通信を確かめて、もう一度お試しください。'); });
+    return tplLoading;
+  }
+  function stamp() { var d = new Date(); return d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2); }
+  function exportExcel() {
+    var btn = $('#xOut'); flushAll();
+    var items = R.D.items.filter(inDept), steps = R.D.steps.filter(inDept);
+    if (!items.length && !steps.length) { pop(btn, '落とせる行がありません'); return; }
+    var w = btnWait(btn, '作っています…'); var t0 = performance.now();
+    var label = R.dept !== '全部門' ? R.dept : (me().role === 'buyer' ? me().write.join('・') : '全部門');
+    var rows = items.map(function (it) { return { id: it.id, ver: it.ver, dept: it.dept, cat: it.cat, jan: it.jan, name: it.name, maker: it.maker, spec: it.spec, price: it.price, cost: it.cost, loss: it.loss, months: it.months.slice() }; });
+    getTemplate().then(function (tpl) { return P.writePlanBook(root.BumonBook, root.YakuinXlsx, tpl, rows, { year: year(), title: '上位単品の年間販売計画（' + meta().label + '・' + label + '）', steps: steps }); }).then(function (bytes) {
+      var blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      var a = el('a', { href: URL.createObjectURL(blob), download: '計画_' + meta().label + '_' + label + '_' + stamp() + '.xlsx' });
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+      w.end(); R.perf.download = performance.now() - t0; R.lastDownload = bytes;
+      pop(btn, '落としました（単品 ' + rows.length + '・段取り ' + steps.length + '）。書いたら「Excel を上げる」で入れます。', true);
+    }).catch(function (e) { w.end(); pop(btn, '落とせませんでした: ' + (e.userMessage || 'もう一度お試しください。')); });
+  }
+
+  // =================================================================== Excel を上げる（見比べてから入れる）
+  function closeStage() { R.stage = null; if (R.stageEl) clear(R.stageEl); }
+  async function upload(file) {
+    flushAll();
+    var st = R.stageEl; clear(st); R.stage = null;
+    var box = el('div', { class: 'stage', id: 'stageBox' }); st.appendChild(box);
+    var w = waitIn(box, '読んでいます…'); var t0 = performance.now(); var X = root.YakuinXlsx;
+    try {
+      var prob = P.checkUpload(file.name, file.size); if (prob) throw userErr(prob);
+      var bytes = new Uint8Array(await file.arrayBuffer());
+      prob = P.checkUpload(file.name, file.size, P.zipScan(bytes)); if (prob) throw userErr(prob);
+      var book; try { book = await X.openBook(bytes); } catch (e) { throw userErr('Excel として読めませんでした（画面で落とした Excel を使ってください）。'); }
+      var grids = P.gridsOf(X, book);
+      var rp = P.readPlanGrid(grids.plan), rs = P.readStepGrid(grids.steps);
+      if (rp.problems.length && (rs.none || rs.problems.length)) throw userErr(rp.problems.concat(rs.problems).join(' '));
+      if (rp.year && rp.year !== year()) throw userErr('年度が違います（Excel: ' + rp.year + '年度・いま: ' + meta().label + '）。画面から落とし直してください。');
+      w.end(); w = waitIn(box, 'いまの中身と見比べています…');
+      await queue;                                     // 自分の保存が終わってから、いまの中身を受け取る
+      var fresh = await R.api('getPlan', {});
+      var same = fresh.meta.year === year() && sigOf(fresh) === sigOf(R.D);   // 中身が同じなら、表は描き直さない（見比べだけ出す）
+      if (!same) setData(fresh);
+      w.end();
+      R.stage = { name: file.name, rp: rp, rs: rs, opId: newOpId(), note: '' };
+      buildDiff(); if (same) showStage(); else render();
+      R.perf.upload = performance.now() - t0;
+      var sb = $('#stageBox'); if (sb) sb.scrollIntoView({ block: 'nearest' });
+    } catch (e) {
+      w.end(); clear(box);
+      box.appendChild(el('h3', { class: 'bad', text: '上げた Excel を入れられません' }));
+      box.appendChild(el('p', { class: 'note', text: e.userMessage || (e.code ? e.message : '上げた Excel を読めませんでした（画面で落とした Excel を使ってください）。') }));
+      box.appendChild(el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', text: '閉じる', on: { click: closeStage } })));
+    }
+  }
+  function buildDiff() {
+    var S = R.stage, D = R.D;
+    S.plan = S.rp.problems.length ? [] : P.diffImport(S.rp.rows, { items: D.items, meta: D.meta, me: D.me }, S.rp.exported);
+    S.steps = S.rs.none || S.rs.problems.length ? [] : P.diffSteps(S.rs.rows, { steps: D.steps, me: D.me, year: D.meta.year }, S.rs.exported);
+    S.take = {}; S.stake = {};
+    S.plan.forEach(function (d, i) { if (d.kind === 'remove') S.take[i] = true; if (d.kind === 'removeConflict') S.take[i] = false; });
+    S.steps.forEach(function (d, i) { if (d.kind === 'remove') S.stake[i] = true; if (d.kind === 'removeConflict') S.stake[i] = false; });
+  }
+  function sigOf(d) { return d.items.map(function (x) { return x.id + ':' + x.ver; }).join(',') + '|' + d.steps.map(function (x) { return x.id + ':' + x.ver; }).join(','); }
+  function verMap(d) { var m = Object.create(null); d.items.forEach(function (x) { m[x.id] = x.ver; }); d.steps.forEach(function (x) { m['s' + x.id] = x.ver; }); return m; }
+  /** 入れたあと: 変わった行だけ描き直す・無くなった行を外す・足した行を空いた行の前へ（表を丸ごと描き直さない） */
+  function patchRows(oldVer) {
+    renderSide(); renderNow(); clear(R.stageEl);
+    var isPlan = R.view === 'plan', tb = $(isPlan ? '#tPlan tbody' : '#tStep tbody');
+    if (!tb) { render(); return; }
+    var list = isPlan ? filteredItems() : filteredSteps(), key = isPlan ? 'id' : 'sid', pre = isPlan ? '' : 's';
+    var byId = isPlan ? R.byId : R.stepById, build = isPlan ? planRow : stepRow, seen = Object.create(null);
+    $$('tr[data-' + key + ']', tb).forEach(function (tr) {
+      var id = tr.getAttribute('data-' + key), x = byId[id]; seen[id] = 1;
+      if (!x || list.indexOf(x) < 0) tb.removeChild(tr);
+      else if (oldVer[pre + id] !== x.ver) tb.replaceChild(build(x), tr);
+    });
+    var blank = $('tr.blank', tb);
+    list.forEach(function (x) { if (!seen[x.id]) { var row = build(x); if (blank) tb.insertBefore(row, blank); else tb.appendChild(row); } });
+    if (isPlan) { R.shown = list; updateTotals(); var h = $('#planHint'); if (h) h.textContent = hintText(list.length, '品'); }
+    else { var h2 = $('#stepHint'); if (h2) h2.textContent = hintText(list.length, '項目'); }
+  }
+  var KIND = { add: ['足す', 'k-add'], change: ['変わる', 'k-change'], remove: ['消える', 'k-remove'], removeConflict: ['消える（画面で後から直した）', 'k-conflict'], conflict: ['画面で後から直した', 'k-conflict'], bad: ['入れない', 'k-bad'], same: ['同じ', 'k-same'] };
+  function sendCount() {
+    var S = R.stage, n = 0;
+    function cnt(diff, take) { diff.forEach(function (d, i) { if (d.kind === 'add' || d.kind === 'change') n++; else if ((d.kind === 'conflict' || d.kind === 'remove' || d.kind === 'removeConflict') && take[i]) n++; }); }
+    cnt(S.plan, S.take); cnt(S.steps, S.stake);
+    return n;
+  }
+  function dateText(v) { return v ? P.dateLabel(v) + '（' + v.slice(0, 4) + '）' : '空'; }
+  function whatCell(d, isStep) {
+    var td = el('td', { class: 'w' });
+    if (d.kind === 'bad') { td.appendChild(el('span', { class: 'bad', text: d.reason })); return td; }
+    if (d.kind === 'remove' || d.kind === 'removeConflict') { td.appendChild(document.createTextNode(isStep ? '足した段取りの行を消します' : '計画の行を消します（Excel に無い）')); return td; }
+    if (d.kind === 'add') {
+      td.appendChild(document.createTextNode(isStep ? '新しい段取り（' + d.next.dept + '）' : '新しい単品（' + d.next.dept + '・JAN ' + d.next.jan + '・年計 ' + P.fmt(P.sum(d.next.months, P.OPS_FROM, P.NM)) + '）'));
+      return td;
+    }
+    d.fields.forEach(function (f, i) {
+      if (i) td.appendChild(document.createTextNode('・'));
+      var a, b, lab;
+      if (isStep) { lab = P.STEP_FIELDS[f]; a = d.item[f] || ''; b = d.next[f] || ''; if (PAIR[f]) { a = dateText(a); b = dateText(b); } else { a = a || '空'; b = b || '空'; } }
+      else if (/^m\d+$/.test(f)) { var m = Number(f.slice(1)); lab = P.PERIOD[m].label; a = P.fmt(d.item.months[m] || 0); b = P.fmt(d.next.months[m]); }
+      else { lab = fieldLabel(f); a = d.item[f] === null || d.item[f] === undefined || d.item[f] === '' ? '空' : String(d.item[f]); b = d.next[f] === null || d.next[f] === undefined || d.next[f] === '' ? '空' : String(d.next[f]); }
+      td.appendChild(document.createTextNode(lab + ' ' + a + ' → ')); td.appendChild(el('b', { text: b }));
+    });
+    return td;
+  }
+  function stageSection(title, diff, take, isStep, key) {
+    var n = { add: 0, change: 0, remove: 0, conflict: 0, bad: 0, same: 0 };
+    diff.forEach(function (d) { n[d.kind === 'removeConflict' ? 'remove' : d.kind]++; });
+    var box = el('div', { 'data-sec': key });
+    box.appendChild(el('h4', { text: title }));
+    var sum = el('div', { class: 'sum' });
+    [['add', '足す'], ['change', '変わる'], ['remove', '消える'], ['conflict', '画面で後から直した'], ['bad', '入れない'], ['same', '同じ']].forEach(function (x) { sum.appendChild(el('span', { class: 'k-' + x[0] + (x[0] === 'remove' ? '' : '') }, x[1] + ' ', el('b', { text: String(n[x[0]]) }))); });
+    box.appendChild(sum);
+    var rows = []; diff.forEach(function (d, i) { if (d.kind !== 'same') rows.push(i); });
+    if (!rows.length) return box;
+    var tb = el('tbody');
+    rows.slice(0, 400).forEach(function (i) {
+      var d = diff[i]; var name = d.item ? d.item.name : d.next ? d.next.name : (d.name || '');
+      var choose = el('td', { class: 'l' });
+      if (d.kind === 'conflict' || d.kind === 'remove' || d.kind === 'removeConflict') {
+        var nameG = key + i; var yes = d.kind === 'conflict' ? 'Excel にする' : '消す', no = d.kind === 'conflict' ? '画面のまま' : '残す';
+        [[no, false], [yes, true]].forEach(function (o) {
+          var r = el('input', { type: 'radio', name: nameG, 'data-i': String(i), 'data-key': key, value: o[1] ? '1' : '0' }); r.checked = !!take[i] === o[1];
+          choose.appendChild(el('label', { style: { marginRight: '10px', whiteSpace: 'nowrap' } }, r, ' ' + o[0]));
+        });
+      } else choose.textContent = d.kind === 'bad' ? '入れない' : 'Excel にする';
+      tb.appendChild(el('tr', null, el('td', { class: 'stick l num', text: d.rowNo ? String(d.rowNo) : '—' }), el('td', { class: 'l ' + KIND[d.kind][1], text: KIND[d.kind][0] }), el('td', { class: 'l', text: name }), whatCell(d, isStep), choose));
+    });
+    var tbl = el('table', { class: 'g' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: 'Excel の行' }), el('th', { class: 'l', text: 'どうなる' }), el('th', { class: 'l', text: isStep ? '実施項目' : '品名' }), el('th', { class: 'l', text: '変わる所（いま → Excel）' }), el('th', { class: 'l', text: 'どちらにするか' }))), tb);
+    box.appendChild(el('div', { class: 'tbl-wrap' }, tbl));
+    if (rows.length > 400) box.appendChild(el('p', { class: 'note hint', text: 'ほか ' + (rows.length - 400) + ' 行（入れるときは全部入ります）' }));
+    return box;
+  }
+  function showStage() {
+    var S = R.stage, st = R.stageEl; if (!st) return; clear(st); if (!S) return;
+    var box = el('div', { class: 'stage', id: 'stageBox' });
+    box.appendChild(el('h3', { text: '上げた Excel の見比べ（まだ入れていません）・' + S.name }));
+    var notes = [];
+    if (S.note) notes.push(S.note);
+    if (S.rp.oldForm) notes.push('前の形（12か月）の Excel です。準備の月（1〜3月）は変えません。');
+    if (S.rp.ignored && S.rp.ignored.length) notes.push('決まった列ではないので読みません: ' + S.rp.ignored.slice(0, 8).join('・'));
+    if (S.rs.none) notes.push('段取りのシートがありません（前のひな型）。計画だけを見比べます。');
+    S.rp.problems.concat(S.rs.problems || []).forEach(function (p) { notes.push(p); });
+    notes.forEach(function (t) { box.appendChild(el('p', { class: 'note', text: t })); });
+    if (!S.rp.problems.length) box.appendChild(stageSection('計画', S.plan, S.take, false, 'p'));
+    if (!S.rs.none && !S.rs.problems.length) box.appendChild(stageSection('段取り', S.steps, S.stake, true, 's'));
+    var n = sendCount();
+    var acts = el('div', { class: 'acts' });
+    if (n) acts.appendChild(el('button', { type: 'button', class: 'btn pri', id: 'stGo', text: 'この内容で入れる（' + n + ' 行）' }));
+    else acts.appendChild(el('span', { class: 'hint', text: '入れる行はありません（全部同じか、入れない行だけ）。' }));
+    acts.appendChild(el('button', { type: 'button', class: 'btn', id: 'stClose', text: 'やめる' }));
+    acts.appendChild(el('span', { class: 'hint', text: '「画面で後から直した」は、落としたあとに画面で直した行です。どちらにするか選びます。' }));
+    box.appendChild(acts);
+    st.appendChild(box);
+    box.addEventListener('change', function (e) {
+      var r = e.target; if (r.type !== 'radio') return;
+      (r.getAttribute('data-key') === 's' ? S.stake : S.take)[Number(r.getAttribute('data-i'))] = r.value === '1';
+      var b = $('#stGo'), c = sendCount(); if (b) b.textContent = 'この内容で入れる（' + c + ' 行）';
+    });
+    $('#stClose').addEventListener('click', closeStage);
+    var go = $('#stGo'); if (go) go.addEventListener('click', function () { applyStage(go); });
+  }
+  function applyStage(btn) {
+    var S = R.stage; var w = btnWait(btn, '入れています…'); var t0 = performance.now();
+    var body = P.importBody(S.plan, S.take, year(), S.opId, S.steps, S.stake);
+    enqueue(function () { return R.api('applyImport', body); }).then(function (r) {
+      w.end();
+      if (r && r.ok) {
+        var oldVer = verMap(R.D);
+        R.D.items = r.items; R.D.steps = r.steps; setData(R.D);
+        R.stage = null; patchRows(oldVer); R.perf.apply = performance.now() - t0;
+        var sc = r.stepCounts || { added: 0, changed: 0, removed: 0 };
+        var box = el('div', { class: 'stage', id: 'stageBox' },
+          el('h3', { class: 'good', text: '入れました' }),
+          el('p', { class: 'note', text: '計画: 足した ' + r.added + '・変えた ' + r.changed + '・消した ' + r.removed + '　段取り: 足した ' + sc.added + '・変えた ' + sc.changed + '・消した ' + sc.removed + '（だれがいつ何を直したかは記録に残ります）' }),
+          el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn', text: '閉じる', on: { click: closeStage } })));
+        R.stageEl.appendChild(box);
+      } else if (r && r.conflict) {
+        return R.api('getPlan', {}).then(function (fresh) { setData(fresh); S.opId = newOpId(); buildDiff(); S.note = (r.message || '見比べた後に、ほかの人が直した行があります。') + ' いまの中身で見比べ直しました。'; R.stage = S; render(); });
+      } else pop(btn, (r && r.message) || '入れられませんでした');
+    }, function (e) { w.end(); pop(btn, e.message || '入れられませんでした（もう一度押しても、二重には入りません）'); });
+  }
+
+  // =================================================================== 管理（管理者だけ・窓口も毎回確かめる）
+  function renderAdmin() {
+    if (!me().admin) { R.view = 'plan'; renderPlan(); return; }
+    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '管理（管理者だけ）' }), el('span', { class: 'hint', text: '使う人の登録・計画の年度・記録' })));
+    var grid = el('div', { class: 'adm' });
+    var cRole = el('div', { class: 'card', id: 'admRoles' }, el('h3', { text: '使う人の登録' }));
+    var cYear = el('div', { class: 'card', id: 'admYear' }, el('h3', { text: '計画の年度' }));
+    var cLog = el('div', { class: 'card', id: 'admLog' }, el('h3', { text: '記録（新しい順・300 行まで）' }));
+    grid.appendChild(cRole); grid.appendChild(cYear); R.el.appendChild(grid);
+    R.el.appendChild(el('div', { style: { height: '14px' } })); R.el.appendChild(cLog);
+    var tok = R.token;
+    var w1 = waitIn(cRole, '読み込み中…'), w2 = waitIn(cLog, '読み込み中…');
+    Promise.all([R.api('getAdmin', {}), R.api('getLog', { limit: 300 })]).then(function (x) {
+      w1.end(); w2.end(); if (tok !== R.token) return;
+      R.admin = x[0]; adminRoles(cRole); adminYear(cYear); adminLog(cLog, x[1]);
+      R.renderDone = true; if (R.hooks.onRendered) R.hooks.onRendered('admin');
+    }, function (e) { w1.end(); w2.end(); cRole.appendChild(el('p', { class: 'bad', text: e.message })); });
+  }
+  function adminRoles(card) {
+    clear(card); card.appendChild(el('h3', { text: '使う人の登録' }));
+    var email = el('input', { type: 'email', id: 'arEmail', placeholder: '会社のメール', 'aria-label': '登録するメール', autocomplete: 'off' });
+    var role = el('select', { id: 'arRole', 'aria-label': '役割' }, el('option', { value: 'buyer', text: 'バイヤー' }), el('option', { value: 'viewer', text: '閲覧（本部）' }));
+    var chips = el('span', { class: 'chips', role: 'group', 'aria-label': 'バイヤーの部門' }, R.admin.depts.map(function (d) { return el('button', { type: 'button', class: 'chip', 'data-d': d, 'aria-pressed': 'false', text: d }); }));
+    var go = el('button', { type: 'button', class: 'btn pri', id: 'arGo', text: '登録する' });
+    card.appendChild(el('div', { class: 'form' }, email, role, go));
+    card.appendChild(el('div', { class: 'form' }, el('span', { class: 'hint', text: '部門（バイヤーだけ・押して選ぶ）' }), chips));
+    chips.addEventListener('click', function (e) { var b = e.target.closest('button.chip'); if (!b) return; var on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); });
+    role.addEventListener('change', function () { chips.parentNode.hidden = role.value !== 'buyer'; });
+    go.addEventListener('click', function () {
+      var depts = $$('button.chip.on', chips).map(function (b) { return b.getAttribute('data-d'); });
+      var w = btnWait(go, '登録しています…');
+      R.api('setRole', { email: email.value, role: role.value, depts: depts }).then(function (r) { w.end(); R.admin.roles = r.roles; drawRoles(); email.value = ''; pop(go, '登録しました（次の操作から効きます）。', true); }, function (e) { w.end(); pop(go, e.message); });
+    });
+    var tb = el('tbody');
+    card.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tRoles' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: 'メール' }), el('th', { class: 'l', text: '役割' }), el('th', { class: 'l', text: '部門' }), el('th', { class: 'l', text: '直した時刻' }), el('th', { text: '外す' }))), tb)));
+    function drawRoles() {
+      clear(tb);
+      R.admin.roles.forEach(function (r) {
+        tb.appendChild(el('tr', { 'data-email': r.email }, el('td', { class: 'stick l', text: r.email }), el('td', { class: 'l', text: r.role === 'buyer' ? 'バイヤー' : '閲覧' }), el('td', { class: 'l', text: (r.depts || []).join('・') }), el('td', { class: 'l', text: r.at || '' }), el('td', null, el('button', { type: 'button', class: 'rm', text: '外す' }))));
+      });
+      if (!R.admin.roles.length) tb.appendChild(el('tr', null, el('td', { class: 'stick l', colspan: '5', text: 'まだ登録がありません（管理者はスクリプト プロパティで決まります）。' })));
+    }
+    tb.addEventListener('click', function (e) {
+      var b = e.target.closest('button.rm'); if (!b) return;
+      if (!b.classList.contains('armed')) { b.classList.add('armed'); b.textContent = 'もう一度押すと外す'; b._t = setTimeout(function () { b.classList.remove('armed'); b.textContent = '外す'; }, 4000); return; }
+      clearTimeout(b._t); b.disabled = true;
+      R.api('removeRole', { email: b.closest('tr').getAttribute('data-email') }).then(function (r) { R.admin.roles = r.roles; drawRoles(); }, function (e) { b.disabled = false; pop(b, e.message); });
+    });
+    drawRoles();
+  }
+  function adminYear(card) {
+    clear(card); card.appendChild(el('h3', { text: '計画の年度' }));
+    var sel = el('select', { id: 'ayYear', 'aria-label': '計画の年度' }, R.admin.years.map(function (y) { return el('option', { value: String(y), text: y + '年度（' + y + '年1月〜' + (y + 1) + '年3月）' }); }));
+    sel.value = String(R.admin.year);
+    var go = el('button', { type: 'button', class: 'btn', id: 'ayGo', text: 'この年度にする' });
+    card.appendChild(el('div', { class: 'form' }, sel, go));
+    card.appendChild(el('p', { class: 'hint', text: '替えると、全員の画面がその年度の表になります（前の年度の行は消えません）。' }));
+    go.addEventListener('click', function () {
+      if (Number(sel.value) === R.admin.year) { pop(go, 'いまの年度です', true); return; }
+      if (!go.classList.contains('armed')) { go.classList.add('armed', 'del'); go.textContent = 'もう一度押すと替える'; go._t = setTimeout(function () { go.classList.remove('armed', 'del'); go.textContent = 'この年度にする'; }, 4000); return; }
+      clearTimeout(go._t); go.classList.remove('armed', 'del'); var w = btnWait(go, '替えています…');
+      R.api('setYear', { year: Number(sel.value) }).then(function () { return R.api('getPlan', {}); }).then(function (fresh) { w.end(); setData(fresh); R.admin.year = fresh.meta.year; render(); }, function (e) { w.end(); pop(go, e.message); });
+    });
+  }
+  function adminLog(card, log) {
+    clear(card); card.appendChild(el('h3', { text: '記録（新しい順・300 行まで・全部で ' + log.total + ' 行）' }));
+    var tb = el('tbody');
+    log.rows.forEach(function (r) { tb.appendChild(el('tr', null, el('td', { class: 'stick l', text: r.at }), el('td', { class: 'l', text: r.email }), el('td', { class: 'l', text: r.op }), el('td', { class: 'l', text: r.dept }), el('td', { class: 'l', text: r.name }), el('td', { class: 'l', text: r.field }), el('td', { class: 'l', text: r.before }), el('td', { class: 'l', text: r.after }))); });
+    card.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tLog' }, el('thead', null, el('tr', null, ['時刻', 'メール', '操作', '部門', '品名・項目', '欄', '前', '後'].map(function (h, i) { return el('th', { class: (i ? '' : 'stick ') + 'l', text: h }); }))), tb)));
+  }
+
+  // =================================================================== 入口
+  function bindOnce() {
+    var E = R.els;
+    var qt = null;
+    E.q.addEventListener('input', function () { clearTimeout(qt); qt = setTimeout(function () { flushAll(); R.q = E.q.value; if (R.view !== 'admin') render(); }, 150); });
+    E.side.addEventListener('click', function (e) {
+      var a = e.target.closest('a'); if (!a) return; e.preventDefault();
+      if (a.getAttribute('aria-disabled') === 'true') return;
+      if (a.dataset.view) go(a.dataset.view);
+      else if (a.dataset.dept) { flushAll(); R.dept = a.dataset.dept; if (R.view === 'admin') go('plan'); else render(); }
+      if (R.hooks.onNavigate) R.hooks.onNavigate();
+    });
+    E.now.addEventListener('click', function (e) { if (e.target.closest('#nowGo')) { R.stepFilter = 'month'; if (R.view === 'steps') render(); else go('steps'); } });
+    E.back.addEventListener('click', function () { if ((history.state || {}).d > 0) history.back(); });
+    E.top.addEventListener('click', toTop);
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('beforeunload', function (e) { if (unsaved()) { flushAll(); e.preventDefault(); e.returnValue = ''; } });
+  }
+  function mount(o) {
+    if (R) { setData(o.data); render(); return api; }
+    R = { api: o.api, els: o.els, el: o.els.room, hooks: o.hooks || {}, now: o.now || new Date(), D: null, view: 'plan', dept: '全部門', q: '', keys: Object.create(null), stepFilter: 'all', stage: null, token: 0, timers: new Set(), perf: {}, renderDone: false };
+    setData(o.data);
+    var hv = (location.hash || '').slice(1); R.view = validView(hv) ? hv : 'plan';
+    history.replaceState({ v: R.view, d: 0 }, '', location.pathname + location.search + '#' + R.view);
+    bindOnce(); navState();
+    saveState('', '✓ 保存済み');
+    render();
+    // ひな型の用意と探す鍵は、最初の表を描き終えてから手の空いた間に（renderRows の終わり）
+    return api;
+  }
+  var api = {
+    mount: mount, jump: jump, flush: flushAll, unsaved: unsaved,
+    state: function () { return R; }, pending: function () { return pending; },
+    el: el, clear: clear
+  };
+  root.KeikakuRoom = api;
+})(typeof self !== 'undefined' ? self : this);
