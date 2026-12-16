@@ -7,23 +7,38 @@
   var C = window.APP_CONFIG || {};
   var L = window.KeikakuLogin, Room = window.KeikakuRoom;
   var SESSION_KEY = 'keikaku-session-v1', GUIDE_FLAG = 'keikaku-open-guide';
-  var FRONT = '0.1.0';
+  var FRONT = '0.2.0';
   var $ = function (id) { return document.getElementById(id); };
   var el = Room.el, clear = Room.clear;
   var state = { session: '', me: null, guideLoaded: false, mounted: false };
   window.__keikakuTrips = 0;                       // 窓口の往復の数（速さの表で数える）
   try { if (/[?&]guide=1\b/.test(location.search)) sessionStorage.setItem(GUIDE_FLAG, '1'); } catch (_) { /* 覚えられない端末では開いたときだけ */ }
 
-  // ---------- 待ち（0.3 秒より長いときだけ・8 秒で「時間がかかっています」） ----------
-  var busyT = null, busyT8 = null;
+  // ---------- 待ち（ミツバチの部品・_共通\ミツバチ の写し。0.3 秒より長いときだけカード・8 秒で「時間がかかっています」） ----------
+  //   出す所: 開く・ログインの幕・利用ガイドの読み込み・候補の読み込み・取り込みの段の頭・やり直せば直るエラー・空。
+  //   出さない所: 釦の中の印・欄ごとの自動保存・表の中・人が直すエラー（入力・権限）。読めない端末では字だけで待つ。
+  var MB = window.Mitsubachi || null;
+  var busyH = null;
   function busy(on, text) {
-    clearTimeout(busyT); clearTimeout(busyT8);
-    var v = $('busy');
+    var v = $('busy'); if (busyH) { busyH.end(); busyH = null; }
+    clear(v); v.classList.remove('on');
     if (!on) { v.hidden = true; return; }
-    $('busyText').textContent = text || '読み込み中…';
-    busyT = setTimeout(function () { v.hidden = false; }, 300);
-    busyT8 = setTimeout(function () { $('busyText').textContent = (text || '読み込み中…') + '（時間がかかっています。通信を確かめています）'; }, 8000);
+    v.hidden = false;   // 0.3 秒までは透明の幕（押せないだけ）・カードが出たら薄い影
+    if (MB) { busyH = MB.wait(v, { text: text || '読み込み中…', onShown: function () { v.classList.add('on'); } }); return; }
+    var t = el('span', { text: text || '読み込み中…' });
+    v.appendChild(el('div', { class: 'vcard' }, el('span', { class: 'spin', 'aria-hidden': 'true' }), t));
+    var t3 = setTimeout(function () { v.classList.add('on'); }, 300), t8 = setTimeout(function () { t.textContent = (text || '読み込み中…') + '（時間がかかっています）'; }, 8000);
+    busyH = { end: function () { clearTimeout(t3); clearTimeout(t8); } };
   }
+  /** やり直せば直るエラー（つながらない・30 秒・混雑）を幕に: 困り顔・理由・「もう一度」 */
+  function busyRetry(title, text, again) {
+    busy(false); var v = $('busy'); v.hidden = false; v.classList.add('on');
+    var go = function () { busy(false); again(); };
+    if (MB) { MB.error(v, { title: title, text: text, retryLabel: 'もう一度', onRetry: go }); return; }
+    v.appendChild(el('div', { class: 'vcard' }, el('b', { text: title }), el('p', { text: text }), el('button', { type: 'button', class: 'btn pri', text: 'もう一度', on: { click: go } })));
+  }
+  /** やり直せば直るエラーか（つながらない・30 秒たっても返事が無い・混んでいる） */
+  function retryable(e) { return !!e && (e.code === 'TIMEOUT' || e.code === 'NET' || e.code === 'BUSY'); }
   function rid() { var a = new Uint8Array(8); crypto.getRandomValues(a); return 'req-' + Date.now().toString(36) + '-' + Array.prototype.map.call(a, function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }
 
   // ---------- 窓口 ----------
@@ -89,8 +104,12 @@
       state.session = d.session;
       saveSession({ token: d.session, exp: d.expiresAt, me: d.me });
       afterLogin(d.me, d.plan);
-    } catch (e) { $('loginErr').textContent = e.message; }
-    finally { busy(false); }
+      busy(false);
+    } catch (e) {
+      busy(false);
+      if (retryable(e)) busyRetry('ログインできませんでした', e.message, function () { startSession(accessToken); });
+      else $('loginErr').textContent = e.message;
+    }
   }
   var clientId = '';
   async function googleLogin() {
@@ -131,9 +150,12 @@
     var s = loadSession();
     if (!s) return showLogin();
     state.session = s.token;
-    try { var plan = await api('getPlan', {}); afterLogin(plan.me || s.me, plan); }
+    busy(true, '計画を読んでいます…');
+    try { var plan = await api('getPlan', {}); busy(false); afterLogin(plan.me || s.me, plan); }
     catch (e) {
+      busy(false);
       if (e.code === 'SESSION') return;
+      if (retryable(e)) return busyRetry('開けませんでした', e.message, resume);
       var room = $('room'); clear(room);
       room.appendChild(el('div', { class: 'stage' }, el('h3', { class: 'bad', text: '開けませんでした' }), el('p', { class: 'note', text: e.message }),
         el('div', { class: 'acts' }, el('button', { type: 'button', class: 'btn pri', text: 'もう一度', on: { click: function () { location.reload(); } } }))));
@@ -154,7 +176,7 @@
     svg: ['viewBox', 'role', 'aria-label', 'class'], rect: GEO.concat('class'), text: ['x', 'y', 'class'], path: ['d', 'class'], circle: ['cx', 'cy', 'r', 'class'], g: ['class']
   };
   function attrOk(a, v) {
-    if (a === 'data-go') return /^(plan|steps|admin|xout|xin|now)$/.test(v);
+    if (a === 'data-go') return /^(cand|mis|fix|link|plan|check|steps|admin|upload|xout|xin|now)$/.test(v);
     if (a === 'type') return v === 'button';
     if (a === 'id') return /^g-[a-z0-9-]{1,30}$/.test(v);
     if (a === 'data-role') return v === 'admin';
@@ -196,10 +218,13 @@
   }
   async function loadGuide(sec, scrollTop) {
     var body0 = $('guideBody'); clear(body0); guideBusy = true;
-    body0.appendChild(el('p', { class: 'inwait' }, el('span', { class: 'spin', 'aria-hidden': 'true' }), '利用ガイドを読んでいます…'));
+    var gw = MB ? MB.wait(body0, { text: '利用ガイドを読んでいます…' }) : null;
+    if (!gw) body0.appendChild(el('p', { class: 'inwait' }, el('span', { class: 'spin', 'aria-hidden': 'true' }), '利用ガイドを読んでいます…'));
     try {
       var d = await api('getGuide', {});
+      if (gw) gw.end();
       var body = $('guideBody'); clear(body); body.appendChild(sanitizeGuide(d.html));
+      if (MB) { var pk = el('div', { class: 'gbee' }); body.appendChild(pk); MB.picker(pk, { label: '待つ間のハチの絵' }); }
       body.appendChild(el('p', { class: 'ai-g', text: '生成物の作成にAIを利用しています。' }));
       $('guideTitle').textContent = d.title || '計画実行利用ガイド';
       var nav = $('guideNav'); clear(nav);
@@ -214,9 +239,13 @@
       ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (ev) { body.addEventListener(ev, function () { gPin = ''; }, { passive: true }); });
       state.guideLoaded = true; guideSpy(); placeGuide(sec, scrollTop);
     } catch (e) {
+      if (gw) gw.end();
       var body2 = $('guideBody'); clear(body2);
-      body2.appendChild(el('p', { class: 'bad', text: '利用ガイドを開けませんでした。' + e.message }));
-      body2.appendChild(el('button', { type: 'button', class: 'btn', text: 'もう一度', on: { click: function () { loadGuide(sec, scrollTop); } } }));
+      if (MB && retryable(e)) MB.error(body2, { title: '利用ガイドを開けませんでした', text: e.message, retryLabel: 'もう一度', onRetry: function () { loadGuide(sec, scrollTop); } });
+      else {
+        body2.appendChild(el('p', { class: 'bad', text: '利用ガイドを開けませんでした。' + e.message }));
+        body2.appendChild(el('button', { type: 'button', class: 'btn', text: 'もう一度', on: { click: function () { loadGuide(sec, scrollTop); } } }));
+      }
     } finally { guideBusy = false; }
   }
   function guideScroll(sec) { var body = $('guideBody'); gPin = sec.id; body.scrollTop = body.scrollTop + sec.getBoundingClientRect().top - body.getBoundingClientRect().top - 8; guideSpy(sec.id); }

@@ -1,4 +1,5 @@
-// 計画実行の部屋（段1）: 1 計画を書く ・ 2 段取り表 ・ 管理（管理者だけ）。KeikakuRoom.mount({ api, data, els, now, hooks })
+// 計画実行の部屋: 1 候補から選ぶ（cand.js）・ 2 計画を書く ・ 3 段取り表 ・ 管理（管理者だけ）。KeikakuRoom.mount({ api, data, els, now, hooks })
+//   JAN の品は全社の1行・インストアの品はエリアごとの1行。分類は POS の候補から自動で入り、不確かな行はバイヤーが一覧から選ぶ（確かめ済み）。
 //   画面に入れる字は、すべて textContent・value で入れる（HTML として入れない）。
 //   入力は保存ボタンなしの自動保存（手が止まって 0.7 秒・欄を離れたらすぐ・日付と進み具合は選んだらすぐ）。打っている間は表を描き直さない。
 //   保存は1件ずつ列に並べて送る（窓口は ScriptLock）。同じ送りは1回だけ効く（opId）。前の値（before）と版で食い違いを止める。
@@ -37,8 +38,12 @@
   function cleanText(v) { return P.nfkc(v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim(); }
   function hm() { var d = new Date(); return (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); }
   function spinEl() { return el('span', { class: 'spin', 'aria-hidden': 'true' }); }
-  /** 待ちの印（動く輪＋字）を host の中に出す。8 秒を超えたら「時間がかかっています」 */
-  function waitIn(host, text) {
+  /**
+   * 待ちを host の中に出す: ミツバチの部品（0.3 秒を超えたらカード・8 秒で「時間がかかっています」）。center＝host の真ん中（読み込みの場所）・ほかは行の中の札（取り込みの段の頭）。
+   * 部品が読めない端末では、動く輪＋字。
+   */
+  function waitIn(host, text, center) {
+    if (root.Mitsubachi) { var h = root.Mitsubachi.wait(host, { text: text, place: center ? 'center' : 'inline' }); return { end: function () { h.end(); } }; }
     var s = el('span', { class: 'inwait', role: 'status' }, spinEl(), el('span', { text: text }));
     host.appendChild(s);
     var t = setTimeout(function () { s.lastChild.textContent = text + '（時間がかかっています。通信を確かめています）'; }, 8000);
@@ -114,10 +119,14 @@
     return { q: q, nq: nq, terms: q && SN ? SN.terms(q) : null, digits: /^\d{3,}$/.test(nq) ? nq : null };
   }
   function hitQ(Q, id, src) { if (!Q.q) return true; var k = keyOf(id, src); return Q.terms ? SN.hit(k.k, Q.terms) : k.plain.indexOf(Q.nq) >= 0; }
+  function areaOf(it) { return it.area || P.AREA_ALL; }
+  function needCheck(it) { return it.catSt === 'check'; }
   function filteredItems() {
     var Q = query();
     return R.D.items.filter(function (it) {
       if (!inDept(it)) return false;
+      if (R.area !== '全部' && areaOf(it) !== R.area) return false;
+      if (R.only === 'check' && !needCheck(it)) return false;
       if (!Q.q) return true;
       if (Q.digits && String(it.jan).indexOf(Q.digits) >= 0) return true;
       return hitQ(Q, it.id, [it.name, it.cat, it.maker, it.spec, it.jan].join(' '));
@@ -142,10 +151,11 @@
 
   // ---------------- 画面の木・部門・いまの1行 ----------------
   var VIEWS = [
-    { id: 'plan', no: '1', name: '計画を書く' },
-    { id: 'steps', no: '2', name: '段取り表' },
-    { id: 'alloc', no: '3', name: '店への割り振り', later: true },
-    { id: 'prog', no: '4', name: '進み具合', later: true },
+    { id: 'cand', no: '1', name: '候補から選ぶ' },
+    { id: 'plan', no: '2', name: '計画を書く' },
+    { id: 'steps', no: '3', name: '段取り表' },
+    { id: 'alloc', no: '4', name: '店への割り振り', later: true },
+    { id: 'prog', no: '5', name: '進み具合', later: true },
     { id: 'admin', no: '管', name: '管理', admin: true }
   ];
   function validView(v) { return VIEWS.some(function (x) { return x.id === v && !x.later && (!x.admin || (R && R.D && me().admin)); }); }
@@ -154,8 +164,9 @@
     VIEWS.forEach(function (v) {
       if (v.admin && !me().admin) return;
       var on = v.id === R.view;
+      var nChk = v.id === 'plan' ? R.D.items.filter(function (it) { return inDept(it) && needCheck(it); }).length : 0;
       t.appendChild(el('a', { href: v.later ? null : '#' + v.id, 'data-view': v.later ? null : v.id, class: (on ? 'on' : '') + (v.later ? ' later' : ''), 'aria-current': on ? 'page' : null, 'aria-disabled': v.later ? 'true' : null, title: v.later ? '次の段（段2）で作ります' : null },
-        el('span', { class: 'no', text: v.no }), v.name, on ? el('span', { class: 'here', text: 'いまここ' }) : v.later ? el('span', { class: 'cnt', text: '段2で' }) : null));
+        el('span', { class: 'no', text: v.no }), v.name, on ? el('span', { class: 'here', text: 'いまここ' }) : v.later ? el('span', { class: 'cnt', text: '段2で' }) : nChk ? el('span', { class: 'cnt warn', id: 'sideChk', text: '確かめて ' + nChk }) : null));
     });
     var d = R.els.depts; clear(d);
     var names = deptNames(); var list = names.length > 1 ? ['全部門'].concat(names) : names;
@@ -175,6 +186,8 @@
     var tm = P.stepsThisMonth(steps, y, R.now);
     var pill = { before: '準備の前', prep: '準備の月', ops: '運用の月', after: '期間の後' }[ph.kind];
     box.appendChild(el('span', { class: 'ph' }, el('span', { class: 'pill ' + ph.kind, text: pill }), ph.text));
+    var nChk = R.D.items.filter(function (it) { return inDept(it) && needCheck(it); }).length;
+    if (nChk) box.appendChild(el('button', { type: 'button', class: 'tile warn', id: 'nowChk', title: '分類を自動で入れられなかった・分かれる行。一覧から選ぶと確かめ済み' }, '分類の確かめて', el('b', { text: String(nChk) }), '行'));
     if (tm.idx < 0) return;
     var tot = tm.done + tm.remain;
     var bar = el('span', { class: 'bar', 'aria-hidden': 'true' }, el('i')); bar.firstChild.style.width = (tot ? Math.round(tm.done / tot * 100) : 0) + '%';
@@ -215,12 +228,15 @@
   function jump(target, guideSec, guideScroll) {
     flushAll();
     var st = history.state || { v: R.view, d: 0 };
-    history.replaceState(Object.assign({}, st, { g: guideSec, gs: guideScroll }), '', location.hash);
-    var view = { plan: 'plan', xout: 'plan', xin: 'plan', steps: 'steps', admin: 'admin', now: R.view === 'admin' ? 'plan' : R.view }[target] || 'plan';
+    var fromGuide = guideSec !== null;   // null＝画面の中の釦から（戻る釦は「ひとつ前に戻る」のまま）
+    if (fromGuide) history.replaceState(Object.assign({}, st, { g: guideSec, gs: guideScroll }), '', location.hash);
+    var view = { plan: 'plan', xout: 'plan', xin: 'plan', check: 'plan', steps: 'steps', admin: 'admin', upload: 'admin', cand: 'cand', mis: 'cand', fix: 'cand', link: 'cand', now: R.view === 'admin' ? 'plan' : R.view }[target] || 'plan';
     if (!validView(view)) view = 'plan';
-    history.pushState({ v: view, d: (st.d || 0) + 1, fg: 1 }, '', '#' + view);
+    if (view === 'cand' && root.KeikakuCand) root.KeikakuCand.go({ cand: 'list', mis: 'mis', fix: 'fix', link: 'link' }[target]);
+    if (target === 'check') R.only = 'check';
+    history.pushState(fromGuide ? { v: view, d: (st.d || 0) + 1, fg: 1 } : { v: view, d: (st.d || 0) + 1 }, '', '#' + view);
     R.view = view; render(); navState();
-    var t = target === 'xout' ? $('#xOut') : target === 'xin' ? $('#xInL') : target === 'now' ? R.els.now : ($('.tbl-wrap', R.el) || R.el);
+    var t = target === 'xout' ? $('#xOut') : target === 'xin' ? $('#xInL') : target === 'now' ? R.els.now : target === 'upload' ? $('#admCand') : view === 'cand' ? ($('#candBody') || R.el) : ($('.tbl-wrap', R.el) || R.el);
     if (!t) return;
     window.scrollTo(0, Math.max(0, t.getBoundingClientRect().top + window.scrollY - 140));
     t.classList.remove('flash'); void t.offsetWidth; t.classList.add('flash');
@@ -233,7 +249,32 @@
     R.token++;
     renderSide(); renderNow(); setYearHead();
     clear(R.el);
-    if (R.view === 'steps') renderSteps(); else if (R.view === 'admin') renderAdmin(); else renderPlan();
+    if (R.view === 'steps') renderSteps(); else if (R.view === 'admin') renderAdmin(); else if (R.view === 'cand') renderCand(); else renderPlan();
+  }
+  // =================================================================== 1. 候補から選ぶ（中身は cand.js）
+  /** cand.js に渡す道具（同じ物を1回だけ作る） */
+  function ctx() {
+    if (R.ctx) return R.ctx;
+    R.ctx = {
+      el: el, clear: clear, pop: pop, waitIn: waitIn, btnWait: btnWait, newOpId: newOpId, enqueue: enqueue, stamp: stamp, jump: function (to) { jump(to, null); },
+      api: function (a, b) { return R.api(a, b); }, token: function () { return R.token; },
+      meta: meta, me: me, year: year, deptNames: deptNames, canWrite: canWrite,
+      dept: function () { return R.dept; }, q: function () { return R.q; }, items: function () { return R.D.items; },
+      setItems: function (items) { R.D.items = items; setData(R.D); renderSide(); renderNow(); },
+      mergeItems: function (items) { items.forEach(function (x) { var it = R.byId[x.id]; if (it) Object.assign(it, x); }); renderSide(); },
+      setLinks: function (dept, links) { R.D.links = (R.D.links || []).filter(function (l) { return l.dept !== dept; }).concat(links); },
+      rerender: function () { render(); },
+      done: function () { R.renderDone = true; if (R.hooks.onRendered) R.hooks.onRendered(R.view); },
+      perf: function (k, ms) { R.perf[k] = ms; },
+      lastFix: function (b) { R.lastFix = b; },
+      reload: function () { return R.api('getPlan', {}).then(function (fresh) { setData(fresh); renderSide(); renderNow(); }); }
+    };
+    return R.ctx;
+  }
+  function renderCand() {
+    if (!root.KeikakuCand) { R.el.appendChild(el('p', { class: 'bad', text: '候補の画面を読めませんでした。読み込み直してください。' })); return; }
+    R.renderDone = false;
+    root.KeikakuCand.render(R.el, ctx());
   }
   /** 行が多い表は、見える上の 60 行をすぐ描き、残りは 150 行ずつ次の手番で足す（描き直しが来たらやめる） */
   function renderRows(tb, list, build, after) {
@@ -268,7 +309,7 @@
     if (xl) xl.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); xi.click(); } });
   }
 
-  // =================================================================== 1. 計画を書く
+  // =================================================================== 2. 計画を書く
   var TEXTF = { name: 1, cat: 1, maker: 1, spec: 1 };
   function valOf(it, f) { return /^m\d+$/.test(f) ? (it.months[Number(f.slice(1))] || 0) : (it[f] === undefined ? null : it[f]); }
   function setValOf(it, f, v) { if (/^m\d+$/.test(f)) it.months[Number(f.slice(1))] = v; else it[f] = v; }
@@ -284,12 +325,16 @@
   function renderPlan() {
     var list = filteredItems(); R.shown = list;
     var w = me().canWrite;
-    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '1. 計画を書く' }), el('span', { class: 'hint', id: 'planHint', text: hintText(list.length, '品') }), el('span', { class: 'sp' }), fileButtons()));
+    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '2. 計画を書く' }), el('span', { class: 'hint', id: 'planHint', text: hintText(list.length, '品') }), el('span', { class: 'sp' }), fileButtons()));
+    R.el.appendChild(planChips());
     R.el.appendChild(el('div', { class: 'legend' },
       el('span', null, el('span', { class: 'sw pc' }), '準備の月（1〜3月・空でよい）'),
       el('span', { text: '年計・売上・粗利は運用の12か月（4月〜翌3月）だけ・金額は千円' }),
       el('span', null, el('span', { class: 'sw loss' }), '生鮮でロス率が空'),
+      el('span', null, el('span', { class: 'badge chk', text: '確かめて' }), '分類を一覧から選ぶ'),
+      el('span', { text: '見出しに手を置く（押す）と、何を書くかが出ます' }),
       w ? el('span', { text: '手を止めると自動保存・Enter で下の行へ' }) : null));
+    var ls = linkSummary(); if (ls) R.el.appendChild(ls);
     R.stageEl = el('div', { id: 'stage' }); R.el.appendChild(R.stageEl);
     var table = el('table', { class: 'g', id: 'tPlan' });
     table.appendChild(planHead(w));
@@ -304,15 +349,56 @@
     updateTotals();
     if (R.stage) showStage();
   }
-  function th2(a, b, cls) { return el('th', { class: cls || null }, a, b ? el('span', { class: 'unit', text: b }) : null); }
+  /** エリアと「分類の確かめて」で絞る（エリアは候補を取り込んだときだけ出す） */
+  function planChips() {
+    var areas = meta().areas || [];
+    var nChk = R.D.items.filter(function (it) { return inDept(it) && needCheck(it); }).length;
+    if (R.area !== '全部' && R.area !== P.AREA_ALL && areas.indexOf(R.area) < 0) R.area = '全部';
+    var row = el('div', { class: 'chips', id: 'planChips', role: 'group', 'aria-label': '出す行' });
+    if (areas.length) {
+      row.appendChild(el('span', { class: 'hint', 'data-help': 'area', text: 'エリア' }));
+      ['全部', P.AREA_ALL].concat(areas).forEach(function (a) {
+        row.appendChild(el('button', { type: 'button', class: 'chip' + (R.area === a ? ' on' : ''), 'aria-pressed': String(R.area === a), 'data-area': a, text: a === P.AREA_ALL ? '全社（JAN）' : a }));
+      });
+    }
+    row.appendChild(el('span', { class: 'hint', text: '分類' }));
+    [['all', '全部'], ['check', '確かめて ' + nChk]].forEach(function (x) {
+      row.appendChild(el('button', { type: 'button', class: 'chip' + (R.only === x[0] ? ' on' : '') + (x[0] === 'check' && nChk ? ' warn' : ''), 'aria-pressed': String(R.only === x[0]), 'data-only': x[0], text: x[1] }));
+    });
+    row.addEventListener('click', function (e) {
+      var b = e.target.closest('button.chip'); if (!b) return;
+      flushAll();
+      if (b.hasAttribute('data-area')) R.area = b.getAttribute('data-area'); else R.only = b.getAttribute('data-only');
+      render();
+    });
+    return row;
+  }
+  /** エリアをまたいで結んだ品（バイヤーが結んだときだけ）を、全社でまとめて見る */
+  function linkSummary() {
+    var links = (R.D.links || []).filter(function (l) { return R.dept === '全部門' || l.dept === R.dept; });
+    if (!links.length) return null;
+    var g = Object.create(null), order = [];
+    links.forEach(function (l) { if (!g[l.group]) { g[l.group] = []; order.push(l.group); } g[l.group].push(l.key); });
+    var bySrc = Object.create(null); R.D.items.forEach(function (it) { if (it.src) bySrc[it.src] = it; });
+    var tb = el('tbody');
+    order.forEach(function (gid) {
+      var its = g[gid].map(function (k) { return bySrc[k]; }).filter(Boolean);
+      var qty = 0, sales = 0; its.forEach(function (it) { var c = P.calc(it); qty += c.qty; sales += c.sales || 0; });
+      tb.appendChild(el('tr', null, el('td', { class: 'stick l' }, its.length ? its.map(function (it) { return el('span', { class: 'lk' }, it.name, el('span', { class: 'tag area', text: areaOf(it) })); }) : el('span', { class: 'hint', text: 'まだ計画にない（候補から足すと入る）' })),
+        el('td', { class: 'num', text: its.length + ' / ' + g[gid].length }), el('td', { class: 'num', text: P.fmt(qty) }), el('td', { class: 'num', text: P.kyen(sales) })));
+    });
+    return el('details', { class: 'links', id: 'planLinks' }, el('summary', { 'data-help': 'lLink', text: '結んだ品を全社で見る（' + order.length + ' 組）' }),
+      el('div', { class: 'tbl-wrap' }, el('table', { class: 'g' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: '品（エリア）' }), el('th', { text: '計画の行' }), th2('年計', '数量・全社'), th2('売上計画', '千円・全社'))), tb)));
+  }
+  function th2(a, b, cls, help) { return el('th', { class: cls || null, 'data-help': help || null }, a, b ? el('span', { class: 'unit', text: b }) : null); }
   function planHead(w) {
     var thead = el('thead'); var tr = el('tr', { class: 'hd' });
-    tr.appendChild(el('th', { class: 'stick l' }, '品名', el('span', { class: 'unit', text: '部門・JAN・規格' })));
-    tr.appendChild(th2('平均売価', '円')); tr.appendChild(th2('納価', '円')); tr.appendChild(th2('ロス率', '%'));
-    P.PERIOD.forEach(function (p, i) { tr.appendChild(el('th', { class: i < P.OPS_FROM ? 'p' : null }, el('span', { class: 'sm', text: i < P.OPS_FROM ? '準備' : i >= 12 ? '翌' : ' ' }), p.m + '月')); });
-    tr.appendChild(th2('年計', '数量')); tr.appendChild(th2('売上計画', '千円')); tr.appendChild(th2('粗利計画', '千円'));
-    tr.appendChild(el('th', { text: '分類' })); tr.appendChild(el('th', { text: 'メーカー' })); tr.appendChild(el('th', { text: '規格' }));
-    if (w) tr.appendChild(el('th', { text: '消す' }));
+    tr.appendChild(el('th', { class: 'stick l', 'data-help': 'name' }, '品名', el('span', { class: 'unit', text: '部門・エリア・番号・規格' })));
+    tr.appendChild(th2('平均売価', '円', null, 'price')); tr.appendChild(th2('納価', '円', null, 'cost')); tr.appendChild(th2('ロス率', '%', null, 'loss'));
+    P.PERIOD.forEach(function (p, i) { tr.appendChild(el('th', { class: i < P.OPS_FROM ? 'p' : null, 'data-help': i < P.OPS_FROM ? 'prep' : 'm' }, el('span', { class: 'sm', text: i < P.OPS_FROM ? '準備' : i >= 12 ? '翌' : ' ' }), p.m + '月')); });
+    tr.appendChild(th2('年計', '数量', null, 'qty')); tr.appendChild(th2('売上計画', '千円', null, 'sales')); tr.appendChild(th2('粗利計画', '千円', null, 'gross'));
+    tr.appendChild(el('th', { 'data-help': 'cat', text: '分類' })); tr.appendChild(el('th', { 'data-help': 'maker', text: 'メーカー' })); tr.appendChild(el('th', { 'data-help': 'spec', text: '規格' }));
+    if (w) tr.appendChild(el('th', { 'data-help': 'rm', text: '消す' }));
     thead.appendChild(tr);
     var tot = el('tr', { class: 'tot' });
     tot.appendChild(el('th', { class: 'stick l', id: 'totName', text: '計' }));
@@ -324,15 +410,16 @@
     thead.appendChild(tot);
     return thead;
   }
-  /** 行の形を1回だけ作り、行ごとに写して値を入れる（描く速さ） */
+  /** 行の形を1回だけ作り、行ごとに写して値を入れる（描く速さ）。欄の td に data-help（手を置く・キーで入ると、何を書くかが出る） */
   function planRowTpl(w) {
     var tr = el('tr');
-    tr.appendChild(el('td', { class: 'stick nm l' }));
-    ['price', 'cost', 'loss'].forEach(function (f) { tr.appendChild(el('td', null, el('input', { class: 'n', 'data-f': f, inputmode: f === 'loss' ? 'decimal' : 'numeric', autocomplete: 'off' }))); });
-    for (var m = 0; m < P.NM; m++) tr.appendChild(el('td', { class: m < P.OPS_FROM ? 'p' : null }, el('input', { class: 'n', 'data-f': 'm' + m, inputmode: 'numeric', autocomplete: 'off' })));
-    tr.appendChild(el('td', { class: 'num', 'data-k': 'qty' })); tr.appendChild(el('td', { class: 'num', 'data-k': 'sales' })); tr.appendChild(el('td', { class: 'num', 'data-k': 'gross' }));
-    ['cat', 'maker', 'spec'].forEach(function (f) { tr.appendChild(el('td', { class: 'l' }, el('input', { class: 't', 'data-f': f, autocomplete: 'off' }))); });
-    if (w) tr.appendChild(el('td', { class: 'l' }, el('button', { type: 'button', class: 'rm', text: '消す' })));
+    tr.appendChild(el('td', { class: 'stick nm l', 'data-help': 'name' }));
+    ['price', 'cost', 'loss'].forEach(function (f) { tr.appendChild(el('td', { 'data-help': f }, el('input', { class: 'n', 'data-f': f, inputmode: f === 'loss' ? 'decimal' : 'numeric', autocomplete: 'off' }))); });
+    for (var m = 0; m < P.NM; m++) tr.appendChild(el('td', { class: m < P.OPS_FROM ? 'p' : null, 'data-help': m < P.OPS_FROM ? 'prep' : 'm' }, el('input', { class: 'n', 'data-f': 'm' + m, inputmode: 'numeric', autocomplete: 'off' })));
+    tr.appendChild(el('td', { class: 'num', 'data-k': 'qty', 'data-help': 'qty' })); tr.appendChild(el('td', { class: 'num', 'data-k': 'sales', 'data-help': 'sales' })); tr.appendChild(el('td', { class: 'num', 'data-k': 'gross', 'data-help': 'gross' }));
+    tr.appendChild(el('td', { class: 'l cat', 'data-help': 'cat' }));
+    ['maker', 'spec'].forEach(function (f) { tr.appendChild(el('td', { class: 'l', 'data-help': f }, el('input', { class: 't', 'data-f': f, autocomplete: 'off' }))); });
+    if (w) tr.appendChild(el('td', { class: 'l', 'data-help': 'rm' }, el('button', { type: 'button', class: 'rm', text: '消す' })));
     return tr;
   }
   function planRow(it) {
@@ -341,7 +428,8 @@
     var nm = tr.firstChild; nm.style.borderLeft = '5px solid ' + deptColor(it.dept).accent;
     if (w) { var ni = el('input', { class: 't', 'data-f': 'name', autocomplete: 'off', 'aria-label': '品名', value: it.name }); ni._o = it.name; nm.appendChild(ni); }
     else nm.appendChild(el('b', { text: it.name }));
-    nm.appendChild(el('span', { class: 'sub', text: it.dept + '・' + it.jan + (it.spec ? '・' + it.spec : '') }));
+    nm.appendChild(el('span', { class: 'sub' }, it.dept + '・', areaOf(it) !== P.AREA_ALL ? el('span', { class: 'tag area', 'data-help': 'area', text: areaOf(it) }) : null, el('span', { 'data-help': 'jan', text: it.jan }), it.spec ? '・' + it.spec : null));
+    catCell(tr.querySelector('td.cat'), it, w);
     var ins = tr.getElementsByTagName('input');
     for (var i = 0; i < ins.length; i++) {
       var inp = ins[i], f = inp.getAttribute('data-f');
@@ -354,6 +442,78 @@
     refreshRow(tr, it);
     return tr;
   }
+  // ---- 分類: 候補を取り込んだ部門は一覧から選ぶ（自動で入る・確かめては選ぶと確かめ済み）。取り込む前の部門は字のまま ----
+  function hasClasses(dept) { var c = meta().classes; return !!(c && c[dept] && c[dept].length); }
+  function catLabel(it) { return it.catCode ? it.catCode + ' ' + it.cat : (it.cat || ''); }
+  function catCell(td, it, w) {
+    clear(td);
+    if (!hasClasses(it.dept)) {
+      td.setAttribute('data-help', 'catText');
+      var inp = el('input', { class: 't', 'data-f': 'cat', autocomplete: 'off' }); inp.value = it.cat || ''; inp._o = inp.value;
+      td.appendChild(inp); return;
+    }
+    td.setAttribute('data-help', 'cat');
+    var chk = needCheck(it), lab = catLabel(it);
+    if (w) td.appendChild(el('button', { type: 'button', class: 'catb' + (chk ? ' chk' : ''), 'aria-label': it.name + ' 分類（いま: ' + (lab || 'まだ') + (chk ? '・確かめて' : '') + '）。押すと一覧から選ぶ', text: lab || '選ぶ' }));
+    else td.appendChild(el('span', { text: lab }));
+    if (chk) td.appendChild(el('span', { class: 'badge chk', text: '確かめて' }));
+    if (chk && w && it.catCode) td.appendChild(el('button', { type: 'button', class: 'catok', 'aria-label': it.name + ' の分類は ' + lab + ' で合っている', text: '✓ 合っている' }));
+    else if (it.catSt === 'auto') td.appendChild(el('span', { class: 'tag auto', text: '自動' }));
+  }
+  function openCat(btn) {
+    var td = btn.closest('td'), tr = td.parentNode, it = R.byId[tr.dataset.id]; if (!it) return;
+    var cls = meta().classes[it.dept] || [];
+    var sel = el('select', { class: 'catsel', 'aria-label': it.name + ' 分類を選ぶ' }, it.catCode ? null : el('option', { value: '', text: '選ぶ…' }), cls.map(function (c) { return el('option', { value: c.code, text: c.code + ' ' + c.name }); }));
+    sel.value = it.catCode || '';
+    clear(td); td.appendChild(sel); sel.focus();
+    var done = false;
+    function commit(refocus) {
+      if (done) return; done = true; clearTimeout(sel._t);
+      if (sel._ch && sel.value) sendCat(it, tr, sel.value); else catCell(td, it, true);
+      if (refocus) { var b = td.querySelector('button.catb'); if (b) b.focus(); }
+    }
+    var byKey = false;   // 矢印で動かしている間は送らない（手で選んだときはすぐ）
+    sel.addEventListener('change', function () { sel._ch = true; clearTimeout(sel._t); if (!byKey) { commit(true); return; } sel._t = setTimeout(function () { commit(document.activeElement === sel); }, 600); });
+    sel.addEventListener('blur', function () { commit(false); });
+    sel.addEventListener('keydown', function (e) {
+      if (/^(Arrow|Page|Home|End)/.test(e.key) || e.key.length === 1) byKey = true;
+      if (e.key === 'Enter') { e.preventDefault(); commit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); done = true; clearTimeout(sel._t); catCell(td, it, true); var b = td.querySelector('button.catb'); if (b) b.focus(); }
+    });
+  }
+  /** 分類を選ぶ（同じ分類を選ぶ＝自動の見立てで合っている）。先に画面を変え、窓口の答えで直す */
+  function sendCat(it, tr, code) {
+    var td = tr.querySelector('td.cat'), t0 = performance.now();
+    var before = it.catCode || '', prev = { cat: it.cat, catCode: it.catCode, catSt: it.catSt };
+    var hit = (meta().classes[it.dept] || []).filter(function (c) { return c.code === code; })[0];
+    it.catCode = code; if (hit) it.cat = hit.name; it.catSt = 'ok'; catCell(td, it, true); afterCat();
+    enqueue(function () { return R.api('setCat', { id: it.id, code: code, before: before, opId: newOpId() }); }).then(function (r) {
+      if (r && r.ok) { Object.assign(it, r.item); R.perf.setCat = performance.now() - t0; }
+      else if (r && r.conflict) { Object.assign(it, r.item); pop(td, r.message); }
+      else { Object.assign(it, prev); pop(td, (r && r.message) || '選べませんでした'); }
+      if (td.isConnected && !td.querySelector('select')) catCell(td, it, true);
+      afterCat();
+    }, function (e) { Object.assign(it, prev); if (td.isConnected && !td.querySelector('select')) catCell(td, it, true); afterCat(); pop(td, e.message || '選べませんでした'); });
+  }
+  function afterCat() {
+    renderSide(); renderNow();
+    var n = R.D.items.filter(function (x) { return inDept(x) && needCheck(x); }).length;
+    var b = $('#planChips button[data-only="check"]'); if (b) { b.textContent = '確かめて ' + n; b.classList.toggle('warn', n > 0); }
+  }
+  /** 手を置いた欄に足す1行（前年の同じ月・分類のいきさつ） */
+  function helpExtra(node, key) {
+    if (!R || !node.closest) return null;
+    var tr = node.closest('tr[data-id]'), it = tr && R.byId[tr.getAttribute('data-id')];
+    if (!it) return null;
+    if (key === 'm') {
+      var inp = node.querySelector ? node.querySelector('input[data-f]') : null; var m = inp ? Number(inp.getAttribute('data-f').slice(1)) : -1;
+      if (m >= 0 && it.ly) return '前年の同じ月（POS）: ' + P.fmt(it.ly[m] || 0) + '（' + P.PERIOD[m].label + '）';
+      return null;
+    }
+    if (key === 'cat' && it.catSt) return 'この行: ' + ({ auto: '自動で入れた', check: '確かめて（一覧から選ぶ）', ok: '確かめ済み' }[it.catSt] || '') + (it.catAt ? '・' + it.catAt.slice(5, 16) : '') + (it.catBy ? '・' + it.catBy : '');
+    if (key === 'name' && it.src) return '候補（前年の POS）から足した品';
+    return null;
+  }
   function refreshRow(tr, it) {
     var c = P.calc(it);
     var q = tr.querySelector('td[data-k="qty"]'), s = tr.querySelector('td[data-k="sales"]'), g = tr.querySelector('td[data-k="gross"]');
@@ -363,6 +523,7 @@
     if (li) li.parentNode.classList.toggle('lossng', P.lossMissing(it, R.deptMeta[it.dept] && R.deptMeta[it.dept].fresh));
   }
   function syncRow(tr, it) {
+    var ct = tr.querySelector('td.cat'); if (ct && !ct.contains(document.activeElement)) catCell(ct, it, canWrite(it.dept));
     $$('input[data-f]', tr).forEach(function (inp) { var s = showV(inp.dataset.f, valOf(it, inp.dataset.f)); inp._o = s; if (document.activeElement !== inp) inp.value = s; });
     refreshRow(tr, it);
   }
@@ -404,7 +565,11 @@
       if (e.key === 'Enter') { e.preventDefault(); if (t.dataset.b) { tryAddItem(true); return; } if (!t.readOnly) flushPlan(t); moveDown(t, e.shiftKey ? -1 : 1); }
       else if (e.key === 'Escape' && t.dataset.f && t._o !== undefined) { clearTimeout(t._t); R.timers.delete(t); t.value = t._o; }
     });
-    tb.addEventListener('click', function (e) { var b = e.target.closest('button.rm'); if (b) removeClick(b, 'item'); });
+    tb.addEventListener('click', function (e) {
+      var b = e.target.closest('button.rm'); if (b) { removeClick(b, 'item'); return; }
+      var cb = e.target.closest('button.catb'); if (cb) { openCat(cb); return; }
+      var ok = e.target.closest('button.catok'); if (ok) { var tr = ok.closest('tr'), it = R.byId[tr.dataset.id]; if (it && it.catCode) { sendCat(it, tr, it.catCode); var nb = tr.querySelector('button.catb'); if (nb) nb.focus(); } }
+    });
   }
   function flushPlan(inp) {
     clearTimeout(inp._t); R.timers.delete(inp);
@@ -448,8 +613,8 @@
     var tr = el('tr', { class: 'blank' });
     var sel = depts.length > 1 ? el('select', { id: 'nbDept', 'data-b': 'dept', 'aria-label': '新しい単品の部門' }, depts.map(function (d) { return el('option', { value: d, text: d }); })) : el('span', { id: 'nbDeptFix', 'data-dept': depts[0], text: depts[0] });
     tr.appendChild(el('td', { class: 'stick nm l' },
-      el('input', { class: 't', id: 'nbName', 'data-b': 'name', placeholder: '新しい単品の品名', 'aria-label': '新しい単品の品名', autocomplete: 'off' }),
-      el('span', { class: 'sub' }, el('input', { class: 't', id: 'nbJan', 'data-b': 'jan', placeholder: 'JAN（8けたか13けた）', inputmode: 'numeric', 'aria-label': '新しい単品の JAN', autocomplete: 'off', style: { marginTop: '3px', fontWeight: '400' } }), ' ', sel)));
+      el('input', { class: 't', id: 'nbName', 'data-b': 'name', 'data-help': 'newName', placeholder: '新しい単品の品名', 'aria-label': '新しい単品の品名', autocomplete: 'off' }),
+      el('span', { class: 'sub' }, el('input', { class: 't', id: 'nbJan', 'data-b': 'jan', 'data-help': 'jan', placeholder: 'JAN か店の番号（02…）', inputmode: 'numeric', 'aria-label': '新しい単品の JAN か店の番号', autocomplete: 'off', style: { marginTop: '3px', fontWeight: '400' } }), ' ', sel, ' ', areaSel())));
     tr.appendChild(el('td', null, el('input', { class: 'n', id: 'nbPrice', 'data-b': 'price', inputmode: 'numeric', 'aria-label': '新しい単品の平均売価', autocomplete: 'off' })));
     tr.appendChild(el('td', null, el('input', { class: 'n', id: 'nbCost', 'data-b': 'cost', inputmode: 'numeric', 'aria-label': '新しい単品の納価', autocomplete: 'off' })));
     tr.appendChild(el('td', null, el('input', { class: 'n', id: 'nbLoss', 'data-b': 'loss', inputmode: 'decimal', 'aria-label': '新しい単品のロス率', autocomplete: 'off' })));
@@ -457,7 +622,17 @@
     return tr;
   }
   var blankT = null;
-  function blankPlanInput() { clearTimeout(blankT); blankT = setTimeout(function () { tryAddItem(false); }, 700); }
+  /** 新しい単品のエリア（JAN の品は全社・インストアの品はエリアを選ぶ）。エリアは候補を取り込んだときだけ出す */
+  function areaSel() {
+    var areas = meta().areas || []; if (!areas.length) return null;
+    var s = el('select', { id: 'nbArea', 'data-b': 'area', 'data-help': 'newArea', 'aria-label': '新しい単品のエリア' }, el('option', { value: P.AREA_ALL, text: '全社（JAN）' }), areas.map(function (a) { return el('option', { value: a, text: a }); }));
+    if (R.area !== '全部') s.value = R.area;
+    return s;
+  }
+  function blankPlanInput() {
+    var j = $('#nbJan'), a = $('#nbArea'); if (j && a) { var jj = P.janOf(j.value); if (jj && !P.isInstore(jj)) a.value = P.AREA_ALL; }
+    clearTimeout(blankT); blankT = setTimeout(function () { tryAddItem(false); }, 700);
+  }
   function tryAddItem(fromBlur) {
     clearTimeout(blankT);
     var nmI = $('#nbName'), janI = $('#nbJan'); if (!nmI || R.adding) return;
@@ -467,9 +642,13 @@
     if (name.length > meta().limits.text.name) { pop(nmI, '品名は ' + meta().limits.text.name + ' 字までです'); return; }
     var pr = P.readNum($('#nbPrice').value, 'yen'), co = P.readNum($('#nbCost').value, 'yen'), lo = P.readNum($('#nbLoss').value, 'loss');
     if (!pr.ok || !co.ok || !lo.ok) { pop(!pr.ok ? $('#nbPrice') : !co.ok ? $('#nbCost') : $('#nbLoss'), (!pr.ok ? pr : !co.ok ? co : lo).msg); return; }
-    if (R.D.items.some(function (x) { return x.jan === jan; })) { pop(janI, '同じ JAN の行がもうあります（' + jan + '）'); return; }
+    var asel = $('#nbArea'), inst = P.isInstore(jan);
+    var area = inst ? (asel && asel.value !== P.AREA_ALL ? asel.value : '') : P.AREA_ALL;
+    if (inst && !area) { if (fromBlur || !asel) pop(asel || janI, asel ? 'インストアの品（02 で始まる番号）は、エリアを選びます（エリアの中で1つの品）' : 'インストアの品は、管理者が候補を取り込んだ後に足せます（エリアの一覧が要ります）'); return; }
+    var dupe = R.D.items.filter(function (x) { return x.jan === jan && areaOf(x) === area; })[0];
+    if (dupe) { pop(janI, area === P.AREA_ALL ? '同じ JAN の行がもうあります（' + jan + '）' : '同じエリア（' + area + '）に同じ番号の行がもうあります（' + dupe.name + '）'); return; }
     var dsel = $('#nbDept'), dfix = $('#nbDeptFix'); var dept = dsel ? dsel.value : dfix ? dfix.getAttribute('data-dept') : '';
-    var body = { opId: R.blankOp || (R.blankOp = newOpId()), dept: dept, name: name, jan: jan, price: pr.value, cost: co.value };
+    var body = { opId: R.blankOp || (R.blankOp = newOpId()), dept: dept, area: area, name: name, jan: jan, price: pr.value, cost: co.value };
     if (lo.value !== null) body.loss = lo.value;
     R.adding = true;
     enqueue(function () { return R.api('addItem', body); }).then(function (r) {
@@ -705,7 +884,7 @@
     if (!items.length && !steps.length) { pop(btn, '落とせる行がありません'); return; }
     var w = btnWait(btn, '作っています…'); var t0 = performance.now();
     var label = R.dept !== '全部門' ? R.dept : (me().role === 'buyer' ? me().write.join('・') : '全部門');
-    var rows = items.map(function (it) { return { id: it.id, ver: it.ver, dept: it.dept, cat: it.cat, jan: it.jan, name: it.name, maker: it.maker, spec: it.spec, price: it.price, cost: it.cost, loss: it.loss, months: it.months.slice() }; });
+    var rows = items.map(function (it) { return { id: it.id, ver: it.ver, dept: it.dept, area: areaOf(it), cat: catLabel(it), jan: it.jan, name: it.name, maker: it.maker, spec: it.spec, price: it.price, cost: it.cost, loss: it.loss, months: it.months.slice() }; });
     getTemplate().then(function (tpl) { return P.writePlanBook(root.BumonBook, root.YakuinXlsx, tpl, rows, { year: year(), title: '上位単品の年間販売計画（' + meta().label + '・' + label + '）', steps: steps }); }).then(function (bytes) {
       var blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
       var a = el('a', { href: URL.createObjectURL(blob), download: '計画_' + meta().label + '_' + label + '_' + stamp() + '.xlsx' });
@@ -882,12 +1061,15 @@
   // =================================================================== 管理（管理者だけ・窓口も毎回確かめる）
   function renderAdmin() {
     if (!me().admin) { R.view = 'plan'; renderPlan(); return; }
-    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '管理（管理者だけ）' }), el('span', { class: 'hint', text: '使う人の登録・計画の年度・記録' })));
+    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '管理（管理者だけ）' }), el('span', { class: 'hint', text: '使う人の登録・計画の年度・候補の取り込み・記録' })));
     var grid = el('div', { class: 'adm' });
     var cRole = el('div', { class: 'card', id: 'admRoles' }, el('h3', { text: '使う人の登録' }));
     var cYear = el('div', { class: 'card', id: 'admYear' }, el('h3', { text: '計画の年度' }));
     var cLog = el('div', { class: 'card', id: 'admLog' }, el('h3', { text: '記録（新しい順・300 行まで）' }));
+    var cCand = el('div', { class: 'card', id: 'admCand' });
     grid.appendChild(cRole); grid.appendChild(cYear); R.el.appendChild(grid);
+    R.el.appendChild(el('div', { style: { height: '14px' } })); R.el.appendChild(cCand);
+    if (root.KeikakuCand) root.KeikakuCand.adminCard(cCand, ctx());
     R.el.appendChild(el('div', { style: { height: '14px' } })); R.el.appendChild(cLog);
     var tok = R.token;
     var w1 = waitIn(cRole, '読み込み中…'), w2 = waitIn(cLog, '読み込み中…');
@@ -962,7 +1144,7 @@
       else if (a.dataset.dept) { flushAll(); R.dept = a.dataset.dept; if (R.view === 'admin') go('plan'); else render(); }
       if (R.hooks.onNavigate) R.hooks.onNavigate();
     });
-    E.now.addEventListener('click', function (e) { if (e.target.closest('#nowGo')) { R.stepFilter = 'month'; if (R.view === 'steps') render(); else go('steps'); } });
+    E.now.addEventListener('click', function (e) { if (e.target.closest('#nowChk')) { flushAll(); R.only = 'check'; if (R.view === 'plan') render(); else go('plan'); return; } if (e.target.closest('#nowGo')) { R.stepFilter = 'month'; if (R.view === 'steps') render(); else go('steps'); } });
     E.back.addEventListener('click', function () { if ((history.state || {}).d > 0) history.back(); });
     E.top.addEventListener('click', toTop);
     window.addEventListener('popstate', onPop);
@@ -970,11 +1152,14 @@
   }
   function mount(o) {
     if (R) { setData(o.data); render(); return api; }
-    R = { api: o.api, els: o.els, el: o.els.room, hooks: o.hooks || {}, now: o.now || new Date(), D: null, view: 'plan', dept: '全部門', q: '', keys: Object.create(null), stepFilter: 'all', stage: null, token: 0, timers: new Set(), perf: {}, renderDone: false };
+    R = { api: o.api, els: o.els, el: o.els.room, hooks: o.hooks || {}, now: o.now || new Date(), D: null, view: 'plan', dept: '全部門', area: '全部', only: 'all', q: '', keys: Object.create(null), stepFilter: 'all', stage: null, token: 0, timers: new Set(), perf: {}, renderDone: false };
     setData(o.data);
-    var hv = (location.hash || '').slice(1); R.view = validView(hv) ? hv : 'plan';
+    var hv = (location.hash || '').slice(1);
+    if (/^(mis|fix|link)$/.test(hv) && root.KeikakuCand) { root.KeikakuCand.go(hv); hv = 'cand'; }   // 候補の中の見方は #mis などでも開ける
+    R.view = validView(hv) ? hv : 'plan';
     history.replaceState({ v: R.view, d: 0 }, '', location.pathname + location.search + '#' + R.view);
     bindOnce(); navState();
+    if (root.KeikakuHelp) root.KeikakuHelp.init({ extra: helpExtra });
     saveState('', '✓ 保存済み');
     render();
     // ひな型の用意と探す鍵は、最初の表を描き終えてから手の空いた間に（renderRows の終わり）

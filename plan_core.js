@@ -133,8 +133,21 @@
   //   計画: 1行目 A1「計画の年度」B1 年度（隠した列）・C1 表題。3行目: A3 落とした行の番号と版（消える行を見分ける）・L3/O3 準備・運用の見出し。4行目: 見出し。5行目から: 単品。
   //         L〜N 準備1〜3月・O〜Z 4月〜翌3月・AA 年計・AB 売上計画（式・読まない）
   //   段取り: 1行目 B1 年度・C1 表題。3行目: A3 落とした行の番号と版・M3/Y3 年。4行目: 見出し（M〜AA は月の初めの日）。5行目から: 実施項目
-  var KEYS = ['id', 'ver', 'dept', 'cat', 'jan', 'name', 'maker', 'spec', 'price', 'cost', 'loss'];
-  var HEADS = ['行の番号', '版', '部門', '分類', 'JAN', '品名', 'メーカー', '規格', '平均売価', '納価', 'ロス率'];
+  var KEYS = ['id', 'ver', 'dept', 'cat', 'jan', 'name', 'maker', 'spec', 'price', 'cost', 'loss', 'area'];
+  var HEADS = ['行の番号', '版', '部門', '分類', 'JAN', '品名', 'メーカー', '規格', '平均売価', '納価', 'ロス率', 'エリア'];
+  var AREA_ALL = '全社', AREA_COL = 'AC';                                // エリア: JAN の品＝全社・インストアの品＝エリアの名前（0.2.0）
+  /** インストアの品か（店で登録する番号: 02・2 で始まる・寺岡の 00 で始まる8桁）。窓口の isInstore_ と同じ */
+  function isInstore(code) { var s = String(code || ''); return /^0?2/.test(s) || /^00\d{6}$/.test(s); }
+  /** 分類の字（11・野菜・11 野菜）→ 一覧の1つ（無ければ null）。窓口の classOfText_ と同じ */
+  function classOfText(cls, text) {
+    var s = nfkc(text).replace(/\s+/g, ' ').trim(); if (!s) return null;
+    var m = /^(\d{1,4})(?:[ :：.]+(.*))?$/.exec(s);
+    for (var i = 0; i < cls.length; i++) {
+      if (m && cls[i].code === m[1] && (!m[2] || nfkc(m[2]).trim() === nfkc(cls[i].name))) return cls[i];
+      if (nfkc(cls[i].name) === s) return cls[i];
+    }
+    return null;
+  }
   var CALC_HEADS = ['年計', '売上計画', '粗利計画'];                 // ひな型の式の列（読まない）
   var FIRST_ROW = 5, HEAD_ROW = 4, FIRST_MONTH_COL = 12;               // L〜Z が 15か月
   var STEP_SHEET = '段取り';
@@ -188,6 +201,7 @@
       var r = FIRST_ROW + i;
       w.str('A' + r, row.id); w.num('B' + r, row.ver); w.str('C' + r, row.dept); w.str('D' + r, row.cat); w.str('E' + r, row.jan);
       w.str('F' + r, row.name); w.str('G' + r, row.maker); w.str('H' + r, row.spec); w.num('I' + r, row.price); w.num('J' + r, row.cost); w.num('K' + r, row.loss);
+      w.str(AREA_COL + r, row.area || AREA_ALL);
       for (var m = 0; m < NM; m++) { var q = row.months[m] || 0; w.num(X.colName(FIRST_MONTH_COL + m) + r, m < OPS_FROM && !q ? null : q); } // 準備の月は 0 なら空
     });
     wb.compute('計画');
@@ -210,6 +224,34 @@
       });
     }
     return wb.save();
+  }
+
+  /**
+   * 1枚だけの表の xlsx の部品（直してほしい店の一覧など）→ writeZip に渡す [{ name, text }]。
+   *   title: 1行目・head: 3行目の見出し・rows: 4行目から（字か数）。いちばん下にクレジット。字は inlineStr（式にならない・sharedStrings を作らない）
+   */
+  function simpleSheetFiles(sheetName, title, head, rows, widths) {
+    function esc(s) { return String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+    function col(i) { var s = ''; i++; while (i > 0) { var m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
+    function cell(r, c, v, st) {
+      var ref = col(c) + r, s = st ? ' s="' + st + '"' : '';
+      if (typeof v === 'number' && isFinite(v)) return '<c r="' + ref + '"' + s + '><v>' + v + '</v></c>';
+      if (v === null || v === undefined || v === '') return '';
+      return '<c r="' + ref + '"' + s + ' t="inlineStr"><is><t xml:space="preserve">' + esc(v) + '</t></is></c>';
+    }
+    var all = [[title], [], head].concat(rows, [[], [CREDIT]]);
+    var xml = all.map(function (row, i) { var r = i + 1; return '<row r="' + r + '">' + row.map(function (v, c) { return cell(r, c, v, r === 1 ? 2 : r === 3 ? 1 : 0); }).join('') + '</row>'; }).join('');
+    var cols = (widths || head.map(function () { return 14; })).map(function (w, i) { return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>'; }).join('');
+    var NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main', RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    var X0 = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    return [
+      { name: '[Content_Types].xml', text: X0 + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' },
+      { name: '_rels/.rels', text: X0 + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + RNS + '/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { name: 'xl/workbook.xml', text: X0 + '<workbook xmlns="' + NS + '" xmlns:r="' + RNS + '"><sheets><sheet name="' + esc(sheetName) + '" sheetId="1" r:id="rId1"/></sheets></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', text: X0 + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + RNS + '/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="' + RNS + '/styles" Target="styles.xml"/></Relationships>' },
+      { name: 'xl/styles.xml', text: X0 + '<styleSheet xmlns="' + NS + '"><fonts count="3"><font><sz val="10"/><name val="Yu Gothic"/></font><font><b/><sz val="10"/><name val="Yu Gothic"/></font><font><b/><sz val="14"/><name val="Yu Gothic"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F0"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
+      { name: 'xl/worksheets/sheet1.xml', text: X0 + '<worksheet xmlns="' + NS + '"><sheetViews><sheetView workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' + cols + '</cols><sheetData>' + xml + '</sheetData></worksheet>' }
+    ];
   }
 
   /** zip の目次だけを読む（解かない）→ { names, total（解いた後の大きさの合計・目次の申告） } か null（zip でない） */
@@ -299,7 +341,7 @@
         var c2 = col[key2]; if (!c2) { row[key2] = null; return; }
         if (grid.formula(rr, c2) !== null) { row.formulas.push(HEADS[ki]); row[key2] = null; any = true; return; }
         var v2 = grid.value(rr, c2); row[key2] = v2;
-        if (key2 !== 'ver' && key2 !== 'id' && v2 !== null && v2 !== '') any = true;
+        if (key2 !== 'ver' && key2 !== 'id' && key2 !== 'area' && v2 !== null && v2 !== '') any = true;   // エリアだけの行は空の行（行の中身を消して、エリアの列が残った）
       });
       for (var mm = 0; mm < NM; mm++) {
         var cm = col['m' + mm];
@@ -323,18 +365,22 @@
   function diffImport(rows, state, exported) {
     var me = state.me, deptMeta = Object.create(null);
     state.meta.depts.forEach(function (d) { deptMeta[d.name] = d; });
-    var byId = Object.create(null), byJan = Object.create(null);
-    state.items.forEach(function (it) { byId[it.id] = it; byJan[it.jan] = it; });
+    var classes = state.meta.classes || {}, areas = state.meta.areas || [];
+    var byId = Object.create(null), byJan = Object.create(null);           // byJan の鍵＝エリア|JAN（インストアの品はエリアごとに別の行）
+    state.items.forEach(function (it) { byId[it.id] = it; byJan[(it.area || AREA_ALL) + '|' + it.jan] = it; });
     var canWrite = function (dept) { return me.canWrite && me.write.indexOf(dept) >= 0; };
     var seen = Object.create(null); var out = []; var present = Object.create(null);
     rows.forEach(function (row) {
       var id = row.id ? nfkc(row.id).trim() : ''; var jan = row.jan === null || row.jan === undefined ? '' : janOf(row.jan);
-      var item = (id && byId[id]) || (!id && jan && byJan[jan]) || null;
+      var hasArea = row.area !== null && row.area !== undefined && nfkc(row.area).trim() !== '';
+      var area = hasArea ? nfkc(row.area).trim() : (isInstore(jan) ? '' : AREA_ALL);
+      var item = (id && byId[id]) || (!id && jan && area && byJan[area + '|' + jan]) || null;
       if (item) present[item.id] = true;
       function bad(reason) { out.push({ kind: 'bad', rowNo: row.rowNo, item: item, reason: reason, name: row.name }); }
       if (row.formulas && row.formulas.length) return bad('式が入っています（' + row.formulas.slice(0, 3).join('・') + '）。数か字で入れてください');
       if (id && !item) return bad('この行は見つかりません（消されたか、担当でない部門の行です）');
-      var key = item ? item.id : 'J' + jan;
+      if (item && hasArea && area !== (item.area || AREA_ALL)) return bad('エリアは変えられません（画面で消して、足し直します）');
+      var key = item ? item.id : 'J' + area + '|' + jan;
       if (seen[key]) return bad('上の ' + seen[key] + ' 行目と同じ単品です（上の行を使います）');
       seen[key] = row.rowNo;
       var next = { months: [] }, inFile = []; var badMsg = null;
@@ -351,13 +397,23 @@
       ['name', 'maker', 'spec', 'cat', 'dept'].forEach(function (k) { next[k] = row[k] === null || row[k] === undefined ? '' : nfkc(row[k]).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim(); });
       [['name', 60, '品名'], ['maker', 40, 'メーカー'], ['spec', 40, '規格'], ['cat', 30, '分類']].forEach(function (f) { if (next[f[0]].length > f[1]) badMsg = badMsg || (f[2] + 'は ' + f[1] + ' 字までです'); });
       if (badMsg) return bad(badMsg);
+      // 分類: 一覧のある部門（候補を取り込んだ部門）は、一覧の名前にそろえる（空は変えない）
+      var cls = classes[item ? item.dept : next.dept] || [];
+      if (cls.length && next.cat) {
+        var hit = classOfText(cls, next.cat);
+        if (!hit) return bad('分類「' + next.cat + '」は一覧にありません（' + cls.map(function (c) { return c.code + ' ' + c.name; }).join('・') + '）');
+        next.cat = hit.name;
+      }
       if (!item) { // 新しい単品
         if (!jan) return bad('JAN がありません');
         if (!janOk(jan)) return bad('JAN の桁か確かめの数字が合いません');
         if (!next.name) return bad('品名がありません');
         if (!deptMeta[next.dept]) return bad('部門の名前が違います（' + state.meta.depts.map(function (d) { return d.name; }).join('・') + '）');
         if (!canWrite(next.dept)) return bad('担当の部門ではありません');
-        next.jan = jan;
+        if (isInstore(jan) && (!area || area === AREA_ALL)) return bad('インストアの品（02 で始まる番号）は、エリアを入れます' + (areas.length ? '（' + areas.join('・') + '）' : ''));
+        if (!isInstore(jan) && area !== AREA_ALL) return bad('JAN の品のエリアは「' + AREA_ALL + '」です（全社で1行）');
+        if (area !== AREA_ALL && areas.indexOf(area) < 0) return bad('エリアの名前が違います' + (areas.length ? '（' + areas.join('・') + '）' : '（候補を取り込んだ後に足せます）'));
+        next.jan = jan; next.area = area;
         if (next.loss === null && deptMeta[next.dept].lossOnAdd !== null) next.loss = deptMeta[next.dept].lossOnAdd;
         return out.push({ kind: 'add', rowNo: row.rowNo, item: null, next: next, fields: [] });
       }
@@ -365,6 +421,7 @@
       if (next.dept && next.dept !== item.dept) return bad('部門は変えられません（画面で消して、足し直します）');
       if (!next.name) return bad('品名を空にはできません');
       var fields = [];
+      if (cls.length && !next.cat) next.cat = String(item.cat || '');
       ['name', 'maker', 'spec', 'cat'].forEach(function (k) { if (next[k] !== String(item[k] || '')) fields.push(k); });
       ['price', 'cost', 'loss'].forEach(function (k) { var a = item[k] === undefined ? null : item[k]; if (!(a === next[k] || (a !== null && next[k] !== null && Number(a) === Number(next[k])))) fields.push(k); });
       for (var mm = 0; mm < NM; mm++) { if (inFile[mm] && (item.months[mm] || 0) !== next.months[mm]) fields.push('m' + mm); }
@@ -496,7 +553,7 @@
     var adds = [], changes = [], removes = [];
     take = take || {};
     diff.forEach(function (d, i) {
-      if (d.kind === 'add') adds.push({ dept: d.next.dept, jan: d.next.jan, name: d.next.name, cat: d.next.cat, maker: d.next.maker, spec: d.next.spec, price: d.next.price, cost: d.next.cost, loss: d.next.loss, months: d.next.months });
+      if (d.kind === 'add') adds.push({ dept: d.next.dept, area: d.next.area || AREA_ALL, jan: d.next.jan, name: d.next.name, cat: d.next.cat, maker: d.next.maker, spec: d.next.spec, price: d.next.price, cost: d.next.cost, loss: d.next.loss, months: d.next.months });
       else if (d.kind === 'change' || (d.kind === 'conflict' && take[i])) {
         var c = { id: d.item.id, base: d.item.ver };
         d.fields.forEach(function (f) {
@@ -523,6 +580,7 @@
   var api = {
     PERIOD: PERIOD, NM: NM, OPS_FROM: OPS_FROM, CREDIT: CREDIT, DEPT_COLORS: DEPT_COLORS, HEADS: HEADS, KEYS: KEYS, FIRST_ROW: FIRST_ROW, HEAD_ROW: HEAD_ROW, FIRST_MONTH_COL: FIRST_MONTH_COL,
     STEP_SHEET: STEP_SHEET, STEP_HEADS: STEP_HEADS, STEP_FIELDS: STEP_FIELDS, STEP_STATUS: STEP_STATUS, STEP_TEXT_MAX: STEP_TEXT_MAX, STEP_BAND_COL: STEP_BAND_COL,
+    AREA_ALL: AREA_ALL, isInstore: isInstore, classOfText: classOfText, simpleSheetFiles: simpleSheetFiles,
     sum: sum, fmt: fmt, kyen: kyen, nfkc: nfkc, readNum: readNum, janOf: janOf, janOk: janOk, calc: calc, lossMissing: lossMissing,
     readDate: readDate, dateLabel: dateLabel, serialOf: serialOf, phaseOf: phaseOf, stepMonths: stepMonths, stepsThisMonth: stepsThisMonth,
     templateFiles: templateFiles, writePlanBook: writePlanBook, zipScan: zipScan, checkUpload: checkUpload, gridsOf: gridsOf,
