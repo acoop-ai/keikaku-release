@@ -2,12 +2,13 @@
 //   候補＝前年の POS の売上の順（よく売れた＝続ける、ではない）。足すと計画の出発点になる。
 //   インストアの品はエリアごとに1つの番号にそろえる。ずれている店を名指しで出し、バイヤーが選ぶ（だれ・いつが残る・選び直せる）。
 //   エリアをまたいで同じ品にするのは、バイヤーが結んだときだけ。店の名前は、ログインの内側（窓口が渡した物）だけで使う。
+//   エリアで中身が違う品（0.2.5）: 窓口が足した組の行（全社の合算）に、推奨と根拠・エリアの見比べ・合算にする／分ける／元に戻す（この画面のまま決める）。
 //   画面に入れる字は、すべて textContent・value で入れる。
 (function (root) {
   'use strict';
   var P = root.PlanCore, SN = root.SearchNorm || null;
   var C = null;                                         // ctx（room.js から）
-  var S = { dept: '', sub: 'list', area: '全部', only: 'all', sel: Object.create(null), withLy: true, misAll: false, data: Object.create(null), loading: Object.create(null), keys: Object.create(null) };
+  var S = { dept: '', sub: 'list', area: '全部', only: 'all', sel: Object.create(null), withLy: true, misAll: false, data: Object.create(null), loading: Object.create(null), keys: Object.create(null), pairOf: Object.create(null) };
   var SUBS = [['list', '候補'], ['mis', 'ずれている店'], ['fix', '直してほしい店の一覧']];
   var PICKS = [['fix', '店に直してもらう'], ['same', '同じ品として扱う'], ['other', '別の品'], ['', 'まだ']];
   var ST_LABEL = { ok: '合っている', code: '番号が違う', clash: '同じ番号で名前が違う' };
@@ -36,7 +37,7 @@
     d.store = Object.create(null); (d.meta ? d.meta.stores : []).forEach(function (s) { d.store[s.no] = s; });
     d.pick = Object.create(null); d.code = Object.create(null);
     d.picks.forEach(function (x) { if (x.kind === 'shop') d.pick[x.key + '|' + x.s] = x; else if (x.kind === 'code' && x.pick) d.code[x.key] = x; });
-    d.byKey = Object.create(null); d.items.forEach(function (c) { d.byKey[c.key] = c; });
+    d.byKey = Object.create(null); d.items.forEach(function (c) { d.byKey[c.key] = c; if (c.pair) c.members.forEach(function (k) { S.pairOf[k] = c.key; }); });   // 組の品 → 組の鍵
     return d;
   }
   /** 'yyyy-MM-dd…' → '1月1日' */
@@ -50,8 +51,9 @@
   /** 店のエリア（全社の1行の品は、店ごとのエリアで見る） */
   function storeArea(d, no) { var s2 = d.store[no]; return s2 ? s2.area : ''; }
   function rowArea(d, c, no) { return c.area === P.AREA_ALL ? storeArea(d, no) : c.area; }
-  /** 惣菜の原価の無い品 */
+  /** 原価の無い品（原価を入れる部門＝惣菜・ベーカリー） */
   function noCost(c) { return c.cost === null || c.cost === undefined; }
+  function costDept(d) { return P.COST_DEPTS.indexOf(d) >= 0; }
   function storeName(d, no) { var s = d.store[no]; return s ? s.name : '店 ' + no; }
   function storeOrder(d, no) { var s = d.store[no]; return s ? s.order : 9999; }
   /** この品のエリアの正しい番号（バイヤーが選んだ番号、無ければ見立て） */
@@ -90,8 +92,21 @@
     list.forEach(function (x) { x.rows.forEach(function (r) { if (r.pick) return; var a = rowArea(d, x.c, r.e.s); var m = by[a] || (by[a] = Object.create(null)); m[r.e.s] = (m[r.e.s] || 0) + 1; }); });
     return by;
   }
+  /** 計画に入っているか。組の品は、組の合算の行が入っていても入っている。組は、合算の行かエリアの行が入っていれば入っている */
   function inPlan(c) {
-    return C.items().some(function (it) { return it.src === c.key || (c.kind === 'JAN' && (it.area || P.AREA_ALL) === P.AREA_ALL && it.jan === c.code); });
+    var pk = S.pairOf[c.key];
+    return C.items().some(function (it) { return it.src === c.key || (pk && it.src === pk) || (c.pair && c.members.indexOf(it.src) >= 0) || (c.kind === 'JAN' && (it.area || P.AREA_ALL) === P.AREA_ALL && it.jan === c.code); });
+  }
+  /** 組の計画の形: sum＝合算の行・split＝エリアの行・''＝計画にない（rows＝その行） */
+  function pairNow(c) {
+    var rows = C.items().filter(function (it) { return it.src === c.key || c.members.indexOf(it.src) >= 0; });
+    return { rows: rows, mode: rows.some(function (it) { return it.src === c.key; }) ? 'sum' : rows.length ? 'split' : '' };
+  }
+  function planText(c) {
+    if (c.pair) { var m = pairNow(c).mode; return m === 'sum' ? '合算で入っている' : m === 'split' ? 'エリアごとに入っている' : ''; }
+    var pk = S.pairOf[c.key];
+    if (pk && C.items().some(function (it) { return it.src === pk; })) return '全社の合算で入っている';
+    return inPlan(c) ? '入っている' : '';
   }
   /** 探される字: 品名と、全社の1行はエリアの元の名前も（( ) を外した名前でも、元の名前でも当たる・0.2.2） */
   function candText(c) { return [c.name].concat(c.byArea ? c.byArea.map(function (p) { return p.name; }) : []).join(' '); }
@@ -105,13 +120,15 @@
   /** エリアのチップで出す形（出さない品は null）。エリアの名前のチップでは、全社の1行はそのエリアの分（元の名前・番号・数）で出す（0.2.2） */
   function inArea(c) {
     if (S.area === '全部') return c;
+    if (c.pair && S.area !== P.AREA_ALL) return null;                 // エリアのチップでは、組の品（エリアの行）だけ出す
     if (S.area === P.AREA_ALL) return c.area === P.AREA_ALL || c.kind === 'JAN' ? c : null;
     if (c.area === S.area) return c;
     var p = c.area === P.AREA_ALL && c.byArea ? c.byArea.filter(function (x) { return x.a === S.area; })[0] : null;
     return p ? Object.assign({}, c, { name: p.name, code: p.code, qty: p.qty, amt: p.amt, stores: p.stores, ly: p.ly, price: p.qty > 0 ? Math.round(p.amt / p.qty) : c.price, part: S.area, nameDiff: false }) : null;
   }
   function namesText(c) { return c.byArea.map(function (p) { return p.a + ': ' + p.name + '（' + p.code + '）'; }).join('／'); }
-  function check(c) { return !c.sure || !!(c.why && c.why.length); }
+  /** 確かめて: 分類が分かれる・寄せた品。組は「合算か分けるか」をまだ選んでいない間 */
+  function check(c) { if (c.pair) return !c.last || !!c.last.undone; return !c.sure || !!(c.why && c.why.length); }
 
   // ---------------- 画面 ----------------
   function render(host, ctx) {
@@ -187,15 +204,20 @@
   function drawList(pane, d, nCheck) {
     var cls = Object.create(null); d.meta.classes.forEach(function (k) { cls[k.code] = k.name; });
     var w = C.canWrite(d.dept);
-    var sz = d.dept === '惣菜', nNo = sz ? d.items.filter(noCost).length : 0;
-    if (S.only === 'nocost' && !sz) S.only = 'all';
+    var sz = costDept(d.dept), nNo = sz ? d.items.filter(function (c) { return !c.pair && noCost(c); }).length : 0;
+    var pairs = d.items.filter(function (c) { return c.pair; }), nOpen = pairs.filter(check).length;
+    if ((S.only === 'nocost' && !sz) || (S.only === 'pair' && !pairs.length)) S.only = 'all';
     var onlys = [['all', '全部'], ['check', '確かめて ' + nCheck], ['out', '計画にない品']];
+    if (pairs.length) onlys.push(['pair', 'エリアで中身が違う ' + pairs.length + ' 組']);
     if (sz) onlys.push(['nocost', '原価の無い品 ' + nNo + ' 品']);
     pane.appendChild(el('div', { class: 'chips', role: 'group', 'aria-label': '出す品' }, el('span', { class: 'hint', text: '出す品' }), onlys.map(function (x) {
-      return el('button', { type: 'button', class: 'chip' + (S.only === x[0] ? ' on' : '') + ((x[0] === 'check' && nCheck) || (x[0] === 'nocost' && nNo) ? ' warn' : ''), 'aria-pressed': String(S.only === x[0]), 'data-only': x[0], 'data-help': x[0] === 'nocost' ? 'cCost' : null, text: x[1], on: { click: function () { S.only = x[0]; draw($('#candBody'), d); } } });
+      return el('button', { type: 'button', class: 'chip' + (S.only === x[0] ? ' on' : '') + ((x[0] === 'check' && nCheck) || (x[0] === 'nocost' && nNo) || (x[0] === 'pair' && nOpen) ? ' warn' : ''), 'aria-pressed': String(S.only === x[0]), 'data-only': x[0], 'data-help': x[0] === 'nocost' ? 'cCost' : x[0] === 'pair' ? 'cPair' : null, text: x[1], on: { click: function () { S.only = x[0]; draw($('#candBody'), d); } } });
     })));
     var list = [];
-    d.items.forEach(function (c0) { var c = hitQ(c0) ? inArea(c0) : null; if (c && (S.only !== 'check' || check(c)) && (S.only !== 'out' || !inPlan(c)) && (S.only !== 'nocost' || noCost(c))) list.push(c); });
+    d.items.forEach(function (c0) {
+      var c = !hitQ(c0) ? null : S.only === 'pair' ? (c0.pair ? c0 : null) : inArea(c0);   // エリアで中身が違う: 組の行だけ（エリアのチップによらず）
+      if (c && (S.only !== 'check' || check(c)) && (S.only !== 'out' || !inPlan(c)) && (S.only !== 'nocost' || (!c.pair && noCost(c)))) list.push(c);
+    });
     if (S.area !== '全部' && S.area !== P.AREA_ALL) list.sort(function (a, b) { return (b.amt - a.amt) || (a.rank - b.rank); });   // エリアの売上の順（全社の1行はそのエリアの分で）
     var bar = el('div', { class: 'acts candbar' });
     var addB = el('button', { type: 'button', class: 'btn pri', id: 'cAdd', 'data-help': 'cAdd', disabled: true, text: '選んだ品を計画に足す（0 品）' });
@@ -204,7 +226,7 @@
     else bar.appendChild(el('span', { class: 'hint', text: '見るだけ（足すのは担当のバイヤー）' }));
     bar.appendChild(el('span', { class: 'hint', id: 'candCount', text: list.length + ' 品' + (C.q() ? '（「' + C.q() + '」で探した）' : '') }));
     pane.appendChild(bar);
-    var tb = el('tbody');
+    var tb = el('tbody'), ncol = sz ? 11 : 10;
     var head = el('tr', { class: 'hd' },
       el('th', { class: 'stick l', 'data-help': 'name' }, w ? el('input', { type: 'checkbox', id: 'cAll', 'aria-label': '出ている品を全部選ぶ' }) : null, w ? ' 品名' : '品名', el('span', { class: 'unit', text: '確かめて＝中を見る' })),   // 選ぶ印は品名の列の中（左の列を送っても残す）
       el('th', { 'data-help': 'cRank', text: '順位' }),
@@ -213,17 +235,20 @@
       el('th', { 'data-help': 'cLy' }, '前年の売上', el('span', { class: 'unit', text: '千円' })), sz ? el('th', { class: 'l', 'data-help': 'cCost' }, '原価', el('span', { class: 'unit', text: '円・値入率・元' })) : null, el('th', { 'data-help': 'cStores', text: '店' }), el('th', { class: 'l', text: '計画' }));
     list.forEach(function (c) {
       var inP = inPlan(c);
-      var nm = el('td', { class: 'stick l nm' }, w ? el('input', { type: 'checkbox', class: 'csel', 'aria-label': c.name + ' を選ぶ' }) : null, w ? ' ' : null, el('b', { text: c.name }));
-      if (c.nameDiff && c.byArea) nm.appendChild(el('button', { type: 'button', class: 'tag namediff', 'data-help': 'nameDiff', 'data-names': namesText(c), 'aria-expanded': 'false', 'aria-label': c.name + ' エリアで名前が違う（押すとエリアごとの元の名前）', text: 'エリアで名前が違う' }));
+      var pick = w && !c.pair;                                         // 組は選ばない（下の「合算にする／分ける」で決める）
+      var nm = el('td', { class: 'stick l nm' }, pick ? el('input', { type: 'checkbox', class: 'csel', 'aria-label': c.name + ' を選ぶ' }) : null, pick ? ' ' : null, el('b', { text: c.name }));
+      if (c.pair) nm.appendChild(el('span', { class: 'tag pairtag', 'data-help': 'pairDiff', text: 'エリアで中身が違う' }));
+      else if (c.nameDiff && c.byArea) nm.appendChild(el('button', { type: 'button', class: 'tag namediff', 'data-help': 'nameDiff', 'data-names': namesText(c), 'aria-expanded': 'false', 'aria-label': c.name + ' エリアで名前が違う（押すとエリアごとの元の名前）', text: 'エリアで名前が違う' }));
       if (check(c)) nm.appendChild(el('span', { class: 'badge chk', 'data-help': 'cCheck', text: '確かめて' }));
       if (c.why && c.why.length) nm.appendChild(el('span', { class: 'sub', text: c.why.join('・') }));
-      tb.appendChild(el('tr', { 'data-key': c.key, class: inP ? 'inplan' : null },
+      tb.appendChild(el('tr', { 'data-key': c.key, class: ((inP ? 'inplan' : '') + (c.pair ? ' pairrow' : '')).trim() || null },
         nm, el('td', { class: 'num', text: String(c.rank) }),
         el('td', { class: 'l' }, c.kind === 'JAN' ? '全社' : c.area, c.part ? el('span', { class: 'tag split', 'data-help': 'split', text: c.part + 'の分' }) : null),
         el('td', { class: 'l code' }, c.kind === 'JAN' ? c.code : codeOf(d, c), c.kind === '店内' && !d.code[c.key] ? el('span', { class: 'tag', text: '見立て' }) : null),
         el('td', { class: 'l' }, cls[c.cat] ? c.cat + ' ' + cls[c.cat] : c.cat, c.sure ? null : el('span', { class: 'badge chk', text: '分かれる' })),
         el('td', { class: 'num', text: fmt(c.price) }), el('td', { class: 'num', text: fmt(P.sum(c.ly, P.OPS_FROM, P.NM)) }), el('td', { class: 'num', text: P.kyen(c.amt) }),
-        sz ? costCell(c) : null, el('td', { class: 'num', text: String(c.stores) }), el('td', { class: 'l in', text: inP ? '入っている' : '' })));
+        sz ? costCell(c) : null, el('td', { class: 'num', text: String(c.stores) }), el('td', { class: 'l in', text: planText(c) })));
+      if (c.pair) tb.appendChild(el('tr', { class: 'pairbox', 'data-key': c.key }, el('td', { class: 'l', colspan: String(ncol) }, pairBox(d, c, w))));
     });
     pane.appendChild(el('div', { class: 'tbl-wrap', id: 'candWrap' }, el('table', { class: 'g', id: 'tCand' }, el('thead', null, head), tb)));
     if (!list.length) pane.appendChild(el('p', { class: 'empty', text: '当てはまる品がありません。' }));
@@ -236,6 +261,7 @@
     $$('input.csel', tb).forEach(function (cb) { cb.checked = !!S.sel[cb.closest('tr').getAttribute('data-key')]; });
     tb.addEventListener('change', function (e) { var cb = e.target; if (!cb.classList.contains('csel')) return; S.sel[cb.closest('tr').getAttribute('data-key')] = cb.checked; sync(); });
     tb.addEventListener('click', function (e) {                // エリアで名前が違う: 押すと、品名のすぐ下にエリアごとの元の名前
+      var pb = e.target.closest('button[data-pmode]'); if (pb && !pb.disabled) { decide(d, d.byKey[pb.closest('tr').getAttribute('data-key')], pb.getAttribute('data-pmode'), pb); return; }
       var b = e.target.closest('button.namediff'); if (!b) return;
       var td = b.closest('td'), box = td.querySelector('.names'), c = d.byKey[b.closest('tr').getAttribute('data-key')];
       if (box) { box.remove(); b.setAttribute('aria-expanded', 'false'); return; }
@@ -247,20 +273,70 @@
     ly.addEventListener('change', function () { S.withLy = ly.checked; });
     addB.addEventListener('click', function () {
       var keys = selKeys().filter(function (k) { return !inPlan(d.byKey[k]); }); if (!keys.length) return;
-      var bw = C.btnWait(addB, '足しています…'); var op = C.newOpId(); var t0 = performance.now();
-      C.enqueue(function () { return C.api('addFromCandidates', { dept: d.dept, year: C.year(), keys: keys, withLy: S.withLy, opId: op }); }).then(function (r) {
-        bw.end();
-        if (!r.ok) { C.pop(addB, r.message || '足せませんでした'); return; }
+      var op = C.newOpId(), withLy = S.withLy;
+      (function send() {                                         // 鍵で断られたら、同じ送りの札でもう一度（二重には入らない）
+      addB.disabled = true; var t0 = performance.now();
+      C.enqueue(function () { return C.api('addFromCandidates', { dept: d.dept, year: C.year(), keys: keys, withLy: withLy, opId: op }); }, { wait: '選んだ ' + keys.length + ' 品を計画に足しています…' }).then(function (r) {
+        if (!r.ok) { sync(); C.pop(addB, r.message || '足せませんでした'); return; }
         C.setItems(r.items); C.perf('candAdd', performance.now() - t0);
         Object.keys(S.sel).forEach(function (k) { S.sel[k] = false; });
         draw($('#candBody'), d);
-        C.pop($('#cAdd'), '計画に ' + r.added + ' 品を足しました' + (r.skipped.length ? '（もう計画にある ' + r.skipped.length + ' 品は足していません）' : '') + '。「2. 計画を書く」で月の数量を直します。', true);
-      }, function (e) { bw.end(); C.pop(addB, e.message || '足せませんでした（もう一度押しても、二重には入りません）'); });
+        C.pop($('#cAdd'), '計画に ' + r.added + ' 品を足しました' + (r.skipped.length ? '（足さなかった ' + r.skipped.length + ' 品: ' + r.skipped.map(function (x) { return x.why; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join('・') + '）' : '') + '。「2. 計画を書く」で月の数量を直します。', true);
+      }, function (e) { sync(); if (!C.writeErr(e, '足せませんでした', send)) C.pop(addB, e.message || '足せませんでした'); });
+      })();
     });
     sync();
   }
 
-  /** 惣菜の原価の欄: 原価・値入率・元（番号表・デリカプランナー・POS）。無ければ「原価なし」 */
+  // ---- エリアで中身が違う品の組: 推奨と根拠（先に）・エリアの見比べ・合算にする／分ける／元に戻す（この画面のまま・押すと計画の行が替わる） ----
+  var MODE_LABEL = { sum: '合算', split: '分ける' };
+  function pairBox(d, c, w) {
+    var j = c.pair, now = pairNow(c).mode, last = c.last;
+    var box = el('div', { class: 'pbox', 'data-help': 'cPair' });
+    box.appendChild(el('div', { class: 'prec' }, el('b', { class: 'rec-' + j.rec, text: '推奨: ' + (j.rec === 'sum' ? '合算でよい' : '分ける') + '（確からしさ ' + j.sure + '）' }), el('span', { class: 'why', text: j.why })));
+    var ms = c.members.map(function (k) { return d.byKey[k]; }).filter(Boolean);
+    var amt = ms.reduce(function (t, m) { return t + m.amt; }, 0);
+    var diff = function (f) { return ms.some(function (m) { return String(f(m)) !== String(f(ms[0])); }); };
+    var dc = diff(function (m) { return m.code; }), dp = diff(function (m) { return m.price; }), dk = diff(function (m) { return m.cost; });
+    // 見比べ（表の中の表にしない＝候補の表の行の数え方を変えない）: 縦に並べたエリア・違う所に印
+    var cmp = el('div', { class: 'pcmp', role: 'table', 'aria-label': c.name + ' のエリアの見比べ' });
+    var cell = function (cls, v, h) { return el('span', { class: cls, role: h ? 'columnheader' : 'cell' }, v); };
+    cmp.appendChild(el('div', { class: 'pr ph', role: 'row' }, cell('l', 'エリア', 1), cell('l', '元の名前', 1), cell('l', '番号', 1), cell('n', '平均売価（円）', 1), cell('n', '原価（円）', 1), cell('n', '前年の数量（4月〜翌3月）', 1), cell('n', '前年の売上（千円）', 1), cell('n', '売上の割合', 1)));
+    ms.forEach(function (m) {
+      cmp.appendChild(el('div', { class: 'pr', role: 'row' }, cell('l', el('span', { class: 'tag area', text: m.area })), cell('l df', m.name), cell('l code' + (dc ? ' df' : ''), m.code), cell('n' + (dp ? ' df' : ''), fmt(m.price)),
+        cell('n' + (dk ? ' df' : ''), noCost(m) ? '原価なし' : fmt(m.cost)), cell('n', fmt(P.sum(m.ly, P.OPS_FROM, P.NM))), cell('n', P.kyen(m.amt)), cell('n', amt > 0 ? Math.round(m.amt / amt * 100) + '%' : '')));
+    });
+    box.appendChild(cmp);
+    var state = el('div', { class: 'pstate' }, el('b', { text: 'いま: ' + (now === 'sum' ? '計画に合算（全社の1行）で入っている' : now === 'split' ? '計画にエリアごとの行で入っている' : '計画にない（選ぶと、その形で計画に足す）') }),
+      el('span', { class: 'hint', text: last ? '　選んだ ' + last.at.slice(5, 16) + '（' + MODE_LABEL[last.mode] + (last.by ? '・' + last.by : '') + '）' + (last.undone ? '・元に戻した' : '') : '　まだ選んでいない' }));
+    box.appendChild(state);
+    if (!w) { box.appendChild(el('p', { class: 'hint', text: '見るだけ（選ぶのは担当のバイヤー）' })); return box; }
+    var bt = function (mode, text, on) { return el('button', { type: 'button', class: 'btn' + (j.rec === mode ? ' pri' : ''), 'data-pmode': mode, 'aria-pressed': String(now === mode), disabled: on ? null : true, text: text }); };
+    box.appendChild(el('div', { class: 'pbtns acts' }, bt('sum', '合算にする（全社の1行）', now !== 'sum'), bt('split', '分ける（エリアごとの行）', now !== 'split'),
+      el('button', { type: 'button', class: 'btn', 'data-pmode': 'undo', disabled: last && !last.undone ? null : true, text: '元に戻す' }),
+      el('span', { class: 'hint', text: '押すと計画の行が替わる（元に戻せる）。合算でも、エリアのチップでは元の名前と番号で出る。' })));
+    return box;
+  }
+  var DOING = { sum: 'を合算にしています…', split: 'をエリアごとの行に分けています…', undo: 'を元に戻しています…' };
+  function decide(d, c, mode, b) {
+    if (!c || !c.pair) return;
+    var vers = {}; pairNow(c).rows.forEach(function (it) { vers[it.id] = it.ver; });
+    var op = C.newOpId(), t0 = performance.now();
+    (function send() {
+      C.enqueue(function () { return C.api('setPair', { dept: d.dept, year: C.year(), key: c.key, mode: mode, vers: vers, withLy: S.withLy, opId: op }); }, { wait: c.name + DOING[mode] }).then(function (r) {
+        if (r.items) C.setItems(r.items);
+        if ('last' in r) c.last = r.last;
+        C.perf('pair', performance.now() - t0);
+        draw($('#candBody'), d);
+        var at = $('#tCand tr.pairbox[data-key="' + c.key + '"] .pbtns') || $('#tCand tr.pairbox[data-key="' + c.key + '"] .pstate') || $('#candHint');
+        var skip = r.skipped && r.skipped.length ? '（同じ品の行がもうあるので足さなかった: ' + r.skipped.join('・') + '）' : '';
+        if (r.ok && r.same) C.pop(at, 'もう' + (mode === 'sum' ? '合算' : 'エリアごとの行') + 'で入っています。', true);
+        else if (r.ok) C.pop(at, (mode === 'sum' ? '合算にしました（計画は全社の1行「' + c.name + '」・エリアのチップでは元の名前と番号で分かれて出ます）' : mode === 'split' ? 'エリアごとの行に分けました（月の数は前年のエリアの割合で分けた）' : '元に戻しました（選ぶ前の形）') + skip + '。', true);
+        else C.pop(at, r.message || '選べませんでした');
+      }, function (e) { if (!C.writeErr(e, '選べませんでした', send)) C.pop(b, e.message || '選べませんでした'); });
+    })();
+  }
+  /** 原価の欄: 原価・値入率・元（番号表・デリカプランナー・POS）。無ければ「原価なし」 */
   function costCell(c) {
     if (noCost(c)) return el('td', { class: 'l nocost', text: '原価なし' });
     var rate = c.price ? Math.round((c.price - c.cost) / c.price * 100) : null;
@@ -416,7 +492,11 @@
   }
 
   // =================================================================== 管理: 候補の取り込み（管理者だけ・窓口も毎回確かめる）
-  var UP = { files: [] };   // { key, name, size, doc, dept, year, count, instore, state: 'ok'|'bad'|'done'|'busy', msg, op }
+  var UP = { files: [] };   // { key, name, size, doc, dept, year, count, instore, made, tool, state: 'ok'|'old'|'bad'|'done'|'busy', msg, op }
+  /** 候補を作った日時と台本の字（窓口の「古い候補です」と同じ形） */
+  function madeText(made, tool) { return String(made || '').slice(0, 16) + ' に作った候補' + (tool ? '・台本 ' + tool : ''); }
+  function oldText(cur, x) { return '古い候補です（いま入っているのは ' + madeText(cur.made, cur.tool) + '。このファイルは ' + madeText(x.made, x.tool) + '）。'; }
+  var OLD_HOW = '入れるなら「古い候補も入れる」を押します。';
   function adminCard(card, ctx) {
     C = ctx;
     C.clear(card);
@@ -480,54 +560,73 @@
       if (doc.year !== undefined && Number(doc.year) !== C.year()) { x.state = 'bad'; x.msg = '年度が違います（ファイル ' + doc.year + '年度・計画 ' + C.year() + '年度）'; return; }   // 年度の無いファイル（本部の PC が作る）＝いまの計画の年度
       x.doc = doc; x.dept = doc.dept; x.year = doc.year || C.year(); x.count = doc.items.length;
       x.instore = doc.items.filter(function (c) { return c.kind === '店内'; }).length;
-      UP.files.forEach(function (y) { if (y !== x && y.dept === x.dept && y.year === x.year && y.state === 'ok') { y.state = 'bad'; y.msg = '同じ部門のファイルを後から置いた（後の物を使う）'; y.doc = null; } });
+      x.made = String(doc.made || ''); x.tool = /^[0-9a-f]{12}$/.test(String(doc.tool || '')) ? doc.tool : '';
+      var cur = C.meta().cand && C.meta().cand[x.dept];
+      if (cur && cur.made && x.made && x.made < String(cur.made)) { x.state = 'old'; x.msg = oldText(cur, x) + OLD_HOW; }   // いま入っている候補より前に作った（窓口も同じく止める）
+      UP.files.forEach(function (y) {                            // 同じ部門は1つ: 新しく作った方を使う（同じなら後から置いた方）
+        if (y === x || y.dept !== x.dept || y.year !== x.year || (y.state !== 'ok' && y.state !== 'old') || !x.doc) return;
+        var lose = String(y.made) > x.made ? x : y;
+        lose.state = 'bad'; lose.msg = '同じ部門の、より新しい候補を置いた（新しい物を使う）'; lose.doc = null;
+      });
     }, function () { x.state = 'bad'; x.msg = '読めませんでした'; });
   }
   function drawUp() {
     var list = $('#upList'), go = $('#upGo'); if (!list) return;
     C.clear(list);
-    if (!UP.files.length) { list.appendChild(el('p', { class: 'hint', text: 'まだ置いていません。' })); if (go) { go.disabled = true; go.textContent = '取り込む'; } return; }
+    if (!UP.files.length) { list.appendChild(el('p', { class: 'hint', text: 'まだ置いていません。' })); if (go) { go.disabled = true; go.textContent = '取り込む'; go.classList.remove('warnb'); } return; }
     var tb = el('tbody');
     UP.files.forEach(function (x) {
-      var st = { ok: '入れられる', bad: '入れない', done: '取り込んだ', busy: '取り込み中…' }[x.state];
-      tb.appendChild(el('tr', { class: 'up-' + x.state }, el('td', { class: 'stick l', text: x.name }), el('td', { class: 'l', text: x.dept || '' }), el('td', { class: 'num', text: x.count ? String(x.count) : '' }),
+      var st = { ok: '入れられる', old: '古い候補（止めた）', bad: '入れない', done: '取り込んだ', busy: '取り込み中…' }[x.state];
+      tb.appendChild(el('tr', { class: 'up-' + x.state }, el('td', { class: 'stick l', text: x.name }), el('td', { class: 'l', text: x.dept || '' }), el('td', { class: 'l', text: x.made ? x.made.slice(5, 16) + (x.tool ? '・' + x.tool : '') : '' }), el('td', { class: 'num', text: x.count ? String(x.count) : '' }),
         el('td', { class: 'num', text: x.instore !== undefined ? String(x.instore) : '' }), el('td', { class: 'l' }, el('b', { text: st }), x.msg ? el('span', { class: 'sub', text: x.msg }) : null)));
     });
-    list.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tUp' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: 'ファイル' }), el('th', { class: 'l', text: '部門' }), el('th', { text: '品' }), el('th', { text: 'インストア' }), el('th', { class: 'l', text: 'どうなる' }))), tb)));
-    var n = UP.files.filter(function (x) { return x.state === 'ok'; }).length;
-    if (go) { go.disabled = !n; go.textContent = '取り込む（' + n + ' 部門）'; }
+    list.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tUp' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: 'ファイル' }), el('th', { class: 'l', text: '部門' }), el('th', { class: 'l', text: '作った日・台本' }), el('th', { text: '品' }), el('th', { text: 'インストア' }), el('th', { class: 'l', text: 'どうなる' }))), tb)));
+    var n = UP.files.filter(function (x) { return x.state === 'ok'; }).length, nOld = UP.files.filter(function (x) { return x.state === 'old'; }).length;
+    if (go) { go.disabled = !n && !nOld; go.textContent = n || !nOld ? '取り込む（' + n + ' 部門）' : '古い候補も入れる（' + nOld + ' 部門）'; go.classList.toggle('warnb', !n && nOld > 0); }
   }
   function drawNow(box) {
     C.clear(box);
     var m = C.meta(), tb = el('tbody');
     m.depts.forEach(function (d) {
       var c = m.cand && m.cand[d.name];
-      tb.appendChild(el('tr', null, el('td', { class: 'stick l', text: d.name }), el('td', { class: 'num', text: c ? String(c.count) : '' }), el('td', { class: 'l', text: c ? c.base : 'まだ' }), el('td', { class: 'l', text: c ? (c.at || '').slice(0, 16) : '' })));
+      tb.appendChild(el('tr', null, el('td', { class: 'stick l', text: d.name }), el('td', { class: 'num', text: c ? String(c.count) : '' }), el('td', { class: 'l', text: c ? c.base : 'まだ' }),
+        el('td', { class: 'l', text: c ? String(c.made || '').slice(0, 16) : '' }), el('td', { class: 'l code', text: c ? c.tool || '―' : '' }), el('td', { class: 'l', text: c ? (c.at || '').slice(0, 16) : '' })));
     });
     box.appendChild(el('h4', { text: 'いま入っている候補' }));
-    box.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tCandNow' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: '部門' }), el('th', { text: '品' }), el('th', { class: 'l', text: '前年の元' }), el('th', { class: 'l', text: '取り込んだ時刻' }))), tb)));
+    box.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tCandNow' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: '部門' }), el('th', { text: '品' }), el('th', { class: 'l', text: '前年の元' }), el('th', { class: 'l', text: '作った日' }), el('th', { class: 'l', text: '台本' }), el('th', { class: 'l', text: '取り込んだ時刻' }))), tb)));
   }
-  /** 1部門ずつ送る（窓口の1回の大きさに収める）。2つずつ並べて待ちを縮める（窓口は鍵の中で1つずつ書く）。同じ送りの札で、二重には入らない */
+  /**
+   * 1部門ずつ送る（窓口の1回の大きさに収める）。2つずつ並べて待ちを縮める（窓口は鍵の中で1つずつ書く）。同じ送りの札で、二重には入らない。
+   * 入れられる物が無く、古い候補（止めた物）だけ残っていれば、押し直し＝古い候補も入れる（force）。
+   */
   function send(go) {
-    var todo = UP.files.filter(function (x) { return x.state === 'ok'; });
+    var todo = UP.files.filter(function (x) { return x.state === 'ok'; }), force = false;
+    if (!todo.length) { todo = UP.files.filter(function (x) { return x.state === 'old'; }); force = true; }
     if (!todo.length) return;
-    var bw = C.btnWait(go, '取り込んでいます…'); var t0 = performance.now(); var okN = 0, next = 0;
-    var uw = C.waitIn($('#upWait'), '候補を取り込んでいます（' + todo.length + ' 部門）…');   // 取り込みの段の頭（行の中の札）
+    go.disabled = true; var t0 = performance.now(); var okN = 0, next = 0, used = [];
+    var uw = C.waitIn($('#upWait'), '候補を取り込んでいます（' + todo.length + ' 部門）…', false, true);   // 取り込みの段の頭（行の中の札・待ちの表示はこれ1つ・30 秒で止めない）
     function one() {
       var x = todo[next++]; if (!x) return Promise.resolve();
       x.op = x.op || C.newOpId(); x.state = 'busy'; drawUp();
-      return C.api('importCandidates', { file: x.doc, opId: x.op }).then(function (r) {
-        x.state = 'done'; okN++; x.msg = r.count + ' 品（インストア ' + r.instore + '・確かめて ' + r.check + '）' + (r.autoCat ? '・計画の ' + r.autoCat + ' 行に分類を入れた' : '') + (r.autoCost ? '・' + r.autoCost + ' 行に原価を入れた' : '') + (r.moved ? '・全社の1行へ移した ' + r.moved + ' 件' : '');
-        delete S.data[x.dept];
+      var a = { file: x.doc, opId: x.op }; if (force) a.force = true;
+      return C.api('importCandidates', a).then(function (r) {
+        if (r.ok === false && r.old) { x.state = 'old'; x.op = null; x.msg = r.message + OLD_HOW; return; }   // 窓口も古い候補を止めた
+        var u = (r.tool ? '台本 ' + r.tool : '台本の印なし') + '（' + String(r.made || '').slice(5, 16) + ' に作った）';
+        x.state = 'done'; okN++; x.msg = r.count + ' 品（インストア ' + r.instore + '・確かめて ' + r.check + '）' + (r.autoCat ? '・計画の ' + r.autoCat + ' 行に分類を入れた' : '') + (r.autoCost ? '・' + r.autoCost + ' 行に原価を入れた' : '') + (r.moved ? '・全社の1行へ移した ' + r.moved + ' 件' : '') +
+          (r.bakery ? (r.bakery.count ? '・ベーカリー ' + r.bakery.count + ' 品を分けて入れた' : '・ベーカリーは自分の候補があるので入れていない') : '') + '・' + u;
+        if (used.indexOf(u) < 0) used.push(u);
+        delete S.data[x.dept]; if (r.bakery) delete S.data['ベーカリー'];
       }, function (e) { x.state = 'bad'; x.msg = e.message || '入れられませんでした'; }).then(function () { drawUp(); return one(); });
     }
     var chain = Promise.all([one(), one()]);
     chain.then(function () {
-      bw.end(); uw.end(); drawUp(); C.perf('candImport', performance.now() - t0);
-      return C.reload().then(function () { var now = $('#upNow'); if (now) drawNow(now); C.pop($('#upGo'), okN + ' 部門を取り込みました。', true); });
-    }).catch(function (e) { bw.end(); uw.end(); C.pop(go, e.message || '取り込めませんでした'); });
+      uw.end(); drawUp(); C.perf('candImport', performance.now() - t0);
+      var nOld = UP.files.filter(function (x) { return x.state === 'old'; }).length;
+      var msg = (okN ? okN + ' 部門を取り込みました。入れた候補: ' + used.join('・') + '。' : '') + (nOld ? '古い候補 ' + nOld + ' 部門は止めました（' + OLD_HOW + '）' : '');
+      return C.reload().then(function () { var now = $('#upNow'); if (now) drawNow(now); C.pop($('#upGo'), msg || '取り込みませんでした。', okN > 0 && !nOld); });
+    }).catch(function (e) { uw.end(); drawUp(); C.pop(go, e.message || '取り込めませんでした'); });
   }
   function go(sub) { if (sub) S.sub = sub; }
-  function forget() { S.data = Object.create(null); S.keys = Object.create(null); }
+  function forget() { S.data = Object.create(null); S.keys = Object.create(null); S.pairOf = Object.create(null); }
   root.KeikakuCand = { render: render, adminCard: adminCard, go: go, forget: forget, _S: S };
 })(typeof self !== 'undefined' ? self : this);

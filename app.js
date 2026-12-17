@@ -7,7 +7,7 @@
   var C = window.APP_CONFIG || {};
   var L = window.KeikakuLogin, Room = window.KeikakuRoom;
   var SESSION_KEY = 'keikaku-session-v1', GUIDE_FLAG = 'keikaku-open-guide';
-  var FRONT = '0.2.4';
+  var FRONT = '0.2.5';
   var $ = function (id) { return document.getElementById(id); };
   var el = Room.el, clear = Room.clear;
   var state = { session: '', me: null, guideLoaded: false, mounted: false };
@@ -17,35 +17,48 @@
   // ---------- 待ち（ミツバチの部品・_共通\ミツバチ の写し。0.3 秒より長いときだけカード・8 秒で「時間がかかっています」） ----------
   //   出す所: 開く・ログインの幕・利用ガイドの読み込み・候補の読み込み・取り込みの段の頭・やり直せば直るエラー・空。
   //   出さない所: 釦の中の印・欄ごとの自動保存・表の中・人が直すエラー（入力・権限）。読めない端末では字だけで待つ。
+  //   長い書き込み（取り込み・候補から足す・消す・エリアの組を選ぶ・0.2.5）: 30 秒で打ち切らない。8 秒・30 秒は字だけ（窓口の上限 6 分＋余裕で止める）。
   var MB = window.Mitsubachi || null;
   var busyH = null;
-  function busy(on, text) {
+  var SLOW_LONG = '時間がかかっています（窓口が書いています。このまま待ってください）…', AFTER30 = '30 秒を超えました。書き終わるまで待っています（途中で止めません）…';
+  function busy(on, text, opt) {
     var v = $('busy'); if (busyH) { busyH.end(); busyH = null; }
     clear(v); v.classList.remove('on');
     if (!on) { v.hidden = true; return; }
     v.hidden = false;   // 0.3 秒までは透明の幕（押せないだけ）・カードが出たら薄い影
-    if (MB) { busyH = MB.wait(v, { text: text || '読み込み中…', onShown: function () { v.classList.add('on'); } }); return; }
+    var long = !!(opt && opt.long), t30 = 0;
+    if (MB) {
+      var h = MB.wait(v, { text: text || '読み込み中…', slowText: long ? SLOW_LONG : undefined, onShown: function () { v.classList.add('on'); } });
+      if (long) t30 = setTimeout(function () { if (h.sub) h.sub.textContent = AFTER30; }, 30000);
+      busyH = { end: function () { clearTimeout(t30); h.end(); }, stage: function (x) { h.stage(x); } };
+      return;
+    }
     var t = el('span', { text: text || '読み込み中…' });
     v.appendChild(el('div', { class: 'vcard' }, el('span', { class: 'spin', 'aria-hidden': 'true' }), t));
-    var t3 = setTimeout(function () { v.classList.add('on'); }, 300), t8 = setTimeout(function () { t.textContent = (text || '読み込み中…') + '（時間がかかっています）'; }, 8000);
-    busyH = { end: function () { clearTimeout(t3); clearTimeout(t8); } };
+    var t3 = setTimeout(function () { v.classList.add('on'); }, 300), t8 = setTimeout(function () { t.textContent = (text || '読み込み中…') + (long ? '（時間がかかっています。このまま待ってください）' : '（時間がかかっています）'); }, 8000);
+    if (long) t30 = setTimeout(function () { t.textContent = (text || '') + '（' + AFTER30 + '）'; }, 30000);
+    busyH = { end: function () { clearTimeout(t3); clearTimeout(t8); clearTimeout(t30); }, stage: function (x) { t.textContent = x; } };
   }
-  /** やり直せば直るエラー（つながらない・30 秒・混雑）を幕に: 困り顔・理由・「もう一度」 */
-  function busyRetry(title, text, again) {
+  /** やり直せば直るエラー（つながらない・30 秒・混雑）を幕に: 困り顔・理由・「もう一度」（押すたびに入れ替わる書き込みは「表を読み直す」＝label） */
+  function busyRetry(title, text, again, label) {
     busy(false); var v = $('busy'); v.hidden = false; v.classList.add('on');
     var go = function () { busy(false); again(); };
-    if (MB) { MB.error(v, { title: title, text: text, retryLabel: 'もう一度', onRetry: go }); return; }
-    v.appendChild(el('div', { class: 'vcard' }, el('b', { text: title }), el('p', { text: text }), el('button', { type: 'button', class: 'btn pri', text: 'もう一度', on: { click: go } })));
+    if (MB) { MB.error(v, { title: title, text: text, retryLabel: label || 'もう一度', onRetry: go }); return; }
+    v.appendChild(el('div', { class: 'vcard' }, el('b', { text: title }), el('p', { text: text }), el('button', { type: 'button', class: 'btn pri', text: label || 'もう一度', on: { click: go } })));
   }
   /** やり直せば直るエラーか（つながらない・30 秒たっても返事が無い・混んでいる） */
   function retryable(e) { return !!e && (e.code === 'TIMEOUT' || e.code === 'NET' || e.code === 'BUSY'); }
   function rid() { var a = new Uint8Array(8); crypto.getRandomValues(a); return 'req-' + Date.now().toString(36) + '-' + Array.prototype.map.call(a, function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }
 
   // ---------- 窓口 ----------
+  // 長い書き込み（窓口で途中で止められない）: 30 秒で打ち切らない（窓口の上限 6 分＋余裕）。届いたか分からないまま送り直さない（BUSY＝鍵で断られたときだけ api が送り直す）
+  var LONG = { importCandidates: 1, pullCandidatesNow: 1, applyImport: 1, addFromCandidates: 1, removeItem: 1, removeStep: 1, setPair: 1, keepRow: 1 };
+  var LONG_MS = 390000;
   async function callGAS(action, arg) {
     if (!C.gasUrl) { var e0 = new Error('窓口のアドレスが設定されていません（公開の準備の前）。'); e0.code = 'SETUP'; throw e0; }
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var stop = setTimeout(function () { if (ctl) ctl.abort(); }, 30000);
+    var long = LONG[action] === 1;
+    var stop = setTimeout(function () { if (ctl) ctl.abort(); }, long ? LONG_MS : 30000);
     window.__keikakuTrips++;
     try {
       var res = await fetch(C.gasUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, args: [arg || {}], session: state.session, requestId: rid() }), signal: ctl ? ctl.signal : undefined, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
@@ -54,7 +67,7 @@
       if (!j || !('result' in j)) { var e1 = new Error('窓口の返事を読めませんでした。'); e1.code = 'ERROR'; throw e1; }
       return j.result;
     } catch (err) {
-      if (err && err.name === 'AbortError') { var e2 = new Error('窓口の返事が30秒ありませんでした。少し待ってから、もう一度お試しください。'); e2.code = 'TIMEOUT'; throw e2; }
+      if (err && err.name === 'AbortError') { var e2 = new Error(long ? '窓口の返事が6分ありませんでした。書けたかどうかは、表を読み直すと分かります。' : '窓口の返事が30秒ありませんでした。少し待ってから、もう一度お試しください。'); e2.code = 'TIMEOUT'; throw e2; }
       if (err && (err.name === 'TypeError' || err.name === 'SyntaxError') && !err.code) { var e3 = new Error('窓口につながりませんでした。通信を確かめて、もう一度お試しください。'); e3.code = 'NET'; throw e3; }
       throw err;
     } finally { clearTimeout(stop); }
@@ -130,12 +143,14 @@
     $('who').textContent = me.email + '（' + me.roleLabel + '）';
     $('logout').hidden = false;
     var first = !state.mounted;
-    Room.mount({ api: api, data: plan, now: nowOf(), els: { room: $('room'), now: $('now'), save: $('save'), tree: $('tree'), depts: $('depts'), side: $('side'), q: $('q'), back: $('back'), backText: $('backText'), top: $('totop'), year: $('hYear') }, hooks: { openGuide: openGuide, onNavigate: closeSide, onRendered: onRendered } });
+    Room.mount({ api: api, data: plan, now: nowOf(), els: { room: $('room'), now: $('now'), save: $('save'), tree: $('tree'), depts: $('depts'), side: $('side'), q: $('q'), back: $('back'), backText: $('backText'), top: $('totop'), year: $('hYear') }, hooks: { openGuide: openGuide, onNavigate: closeSide, onRendered: onRendered, wait: bigWait, waitError: busyRetry } });
     state.mounted = true;
     if (first) window.__keikakuPerf = { loggedIn: performance.now() };
     var g = false; try { g = sessionStorage.getItem(GUIDE_FLAG) === '1'; sessionStorage.removeItem(GUIDE_FLAG); } catch (_) { /* 無くてよい */ }
     if (g) openGuide();
   }
+  /** 画面ぜんたいの待ち（真ん中のカード・待ちの表示はこれ1つ）。long＝長い書き込み（30 秒で止めない） → { end, stage } */
+  function bigWait(text, long) { busy(true, text, { long: long !== false }); var mine = busyH; return { end: function () { if (busyH === mine) busy(false); }, stage: function (x) { if (busyH === mine && mine.stage) mine.stage(x); } }; }
   /** いまの日（確かめ用のサーバーだけ ?now=2027-02-10 で決められる） */
   function nowOf() { var m = C.dev && /[?&]now=(\d{4})-(\d{2})-(\d{2})/.exec(location.search); return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 9) : new Date(); }
   function onRendered(view) { var p = window.__keikakuPerf || (window.__keikakuPerf = {}); if (!p.firstTable) p.firstTable = performance.now(); p.last = { view: view, at: performance.now() }; }

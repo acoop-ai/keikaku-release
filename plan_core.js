@@ -15,8 +15,11 @@
   // 部門の色の写し（正＝_共通\部門の色\dept_colors.json のヒッスルの名前。手で直さない・tests/test_core.js が正と照らす）
   var DEPT_COLORS = {
     '農産': { bg: '#ecf6ee', accent: '#2f855a' }, '畜産': { bg: '#fbefe8', accent: '#a8552e' }, '水産': { bg: '#e6f3f4', accent: '#0e7c86' },
-    '惣菜': { bg: '#fdf2df', accent: '#b7650b' }, '日配': { bg: '#f0edfa', accent: '#6a4fb6' }, 'グロッサリー': { bg: '#f3f2e0', accent: '#77701d' }
+    '惣菜': { bg: '#fdf2df', accent: '#b7650b' }, '日配': { bg: '#f0edfa', accent: '#6a4fb6' }, 'グロッサリー': { bg: '#f3f2e0', accent: '#77701d' },
+    'ベーカリー': { bg: '#f7f0e4', accent: '#8a6a3a' }
   };
+  // 原価（納価）を候補から入れる部門（惣菜・惣菜から分けたベーカリー）。原価なしの印・値入率もこの部門だけ
+  var COST_DEPTS = ['惣菜', 'ベーカリー'];
 
   // ---- 数 ----
   function sum(a, from, to) { var s = 0; for (var i = from || 0; i < (to === undefined ? a.length : to); i++) s += a[i] || 0; return s; }
@@ -685,7 +688,7 @@
   }
 
   var api = {
-    PERIOD: PERIOD, NM: NM, OPS_FROM: OPS_FROM, CREDIT: CREDIT, DEPT_COLORS: DEPT_COLORS, HEADS: HEADS, KEYS: KEYS, FIRST_ROW: FIRST_ROW, HEAD_ROW: HEAD_ROW, FIRST_MONTH_COL: FIRST_MONTH_COL,
+    PERIOD: PERIOD, NM: NM, OPS_FROM: OPS_FROM, CREDIT: CREDIT, DEPT_COLORS: DEPT_COLORS, COST_DEPTS: COST_DEPTS, HEADS: HEADS, KEYS: KEYS, FIRST_ROW: FIRST_ROW, HEAD_ROW: HEAD_ROW, FIRST_MONTH_COL: FIRST_MONTH_COL,
     STEP_SHEET: STEP_SHEET, STEP_HEADS: STEP_HEADS, STEP_FIELDS: STEP_FIELDS, STEP_STATUS: STEP_STATUS, STEP_TEXT_MAX: STEP_TEXT_MAX, STEP_BAND_COL: STEP_BAND_COL,
     AREA_ALL: AREA_ALL, isInstore: isInstore, classOfText: classOfText, simpleSheetFiles: simpleSheetFiles,
     sum: sum, fmt: fmt, kyen: kyen, nfkc: nfkc, readNum: readNum, janOf: janOf, janOk: janOk, calc: calc, lossMissing: lossMissing, splitByArea: splitByArea,

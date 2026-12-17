@@ -288,6 +288,21 @@ details.pairs button.keep.arm{background:#b91c1c;border-color:#b91c1c;color:#fff
 #tCand td.nm .sub{display:block;font-size:12px;color:var(--muted);}
 #tCand tr.inplan td{background:#f8fafc;color:#475569;}
 #tCand td.in{color:var(--good);font-weight:700;}
+/* エリアで中身が違う品の組（0.2.5）: 組の行・すぐ下の見比べと選び（推奨が先・違う所に印・押すと計画の行が替わる） */
+.tag.pairtag,button.tag.namediff.pairtag{background:#ffedd5;color:#9a3412;border:1px solid #fdba74;}
+button.tag.namediff.pairtag[aria-expanded="true"]{background:#9a3412;color:#fff;border-color:#9a3412;}
+#tCand tr.pairrow td{border-top:2px solid #fdba74;}
+#tCand tr.pairbox>td{background:#fffbeb;padding:6px 8px 10px;white-space:normal;text-align:left;}
+#tCand .pbox{position:sticky;left:8px;width:max-content;max-width:min(1100px,calc(100vw - 300px));font-size:13.5px;line-height:1.5;}
+#tCand .pbox .prec{margin:0 0 6px;} #tCand .pbox .prec b{font-size:14.5px;margin-right:8px;} #tCand .pbox .prec b.rec-sum{color:var(--good);} #tCand .pbox .prec b.rec-split{color:#9a3412;}
+#tCand .pbox .why{color:#334155;}
+.pcmp{display:grid;grid-template-columns:repeat(8,auto);width:max-content;font-size:13px;margin:0 0 6px;background:#fff;border:1px solid var(--border);border-radius:6px;}
+.pcmp .pr{display:contents;} .pcmp .pr>span{padding:2px 8px;border-bottom:1px solid var(--border);white-space:nowrap;}
+.pcmp .ph>span{background:var(--bg-muted);font-weight:700;color:#334155;font-size:12px;}
+.pcmp .n{text-align:right;font-variant-numeric:tabular-nums;} .pcmp .l{text-align:left;} .pcmp .df{background:#fef3c7;font-weight:700;}
+#tCand .pbox .pstate{margin:0 0 4px;} #tCand .pbox .pbtns{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0;} #tCand .pbox .pbtns .hint{flex:1 1 16em;}
+.btn.warnb{background:#9a3412;border-color:#9a3412;color:#fff;font-weight:700;}
+#tUp tr.up-old td{color:#9a3412;}
 table.g td.code{font-variant-numeric:tabular-nums;font-family:Consolas,"Yu Gothic UI",monospace;font-size:13px;}
 .alert{border:2px solid #fb923c;background:#fff7ed;border-radius:12px;padding:8px 14px;margin:0 0 10px;font-size:14px;line-height:1.6;width:fit-content;max-width:min(100%,40em);}
 .alert .who b{color:#9a3412;}
@@ -318,6 +333,7 @@ table.mt td.when{font-size:12.5px;color:var(--muted);}
 .card h4{margin:10px 0 4px;font-size:14.5px;}
 
 @media (max-width: 900px){
+  #tCand .pbox{max-width:calc(100vw - 56px);}
   :root{--top:96px;}
   .shell{grid-template-columns:1fr;}
   nav.side{display:none;position:fixed;top:var(--top);left:0;width:260px;z-index:70;box-shadow:4px 0 16px rgba(15,23,42,.15);}
