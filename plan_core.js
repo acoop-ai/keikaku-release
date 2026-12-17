@@ -3,6 +3,7 @@
 //   粗利（計画）＝数量×（平均売価−納価）−売上×ロス率。お金の計は千円。
 //   期間（PO 2026-12-16）: 1〜3月＋年度の4月〜翌3月＝15か月。どの月も同じ計画の月（0.2.1）。
 //   計は2つ: 1〜3月の計・年度の計（4〜翌3月）。売上・粗利は年度の12か月だけ（年度の比べがずれないため）。
+//   エリアの分（0.2.2）: 全社の1行の月の数を、前年のエリアの割合で分ける（splitByArea・エリアを足すと全社）。
 (function (root) {
   'use strict';
   // 15か月の並び（窓口の PERIOD・ひな型 tools/make_template.py と同じ）。i: 月の番号（m0〜m14）
@@ -62,6 +63,26 @@
     var gross = sales === null || it.cost === null || it.cost === undefined ? null : qty * (it.price - it.cost) - sales * (it.loss || 0) / 100;
     return { qty: qty, jm: sum(ms, 0, OPS_FROM), sales: sales, gross: gross };
   }
+  /**
+   * 全社の1行を、エリアの分に分ける（0.2.2・PO 12/16）。月ごとに、前年のそのエリアの数の割合で分け、端数は余りの大きいエリアから（エリアを足すと全社と同じ）。
+   * 前年がどのエリアも 0 の月は、前年の 15 か月の計の割合（それも 0 なら同じ数ずつ）。parts: [{ a, ly:[15] }]・vals: 15 の数 → { エリア: 15 の数 }
+   */
+  function splitByArea(parts, vals) {
+    var out = {}, tot = parts.map(function (p) { return sum(p.ly || []); });
+    parts.forEach(function (p) { out[p.a] = []; });
+    for (var m = 0; m < NM; m++) {
+      var v = Math.max(0, Math.round((vals && vals[m]) || 0));
+      var w = parts.map(function (p) { return Math.max(0, (p.ly || [])[m] || 0); }), ws = sum(w);
+      if (!ws) { w = tot.slice(); ws = sum(w); }
+      if (!ws) { w = parts.map(function () { return 1; }); ws = parts.length; }
+      var got = w.map(function (x) { return Math.floor(v * x / ws); });
+      var rest = w.map(function (x, i) { return v * x / ws - got[i]; });
+      var order = w.map(function (_, i) { return i; }).sort(function (i, j) { return (rest[j] - rest[i]) || (i - j); });
+      for (var k = 0, left = v - sum(got); k < left; k++) got[order[k % order.length]] += 1;
+      parts.forEach(function (p, i) { out[p.a].push(got[i]); });
+    }
+    return out;
+  }
   /** 生鮮でロス率が空（橙で知らせる） */
   function lossMissing(it, fresh) { return !!fresh && (it.loss === null || it.loss === undefined || it.loss === ''); }
 
@@ -118,6 +139,84 @@
     var p = span(st.pf, st.pt), e = span(st.ef, st.et);
     if (p === null && e === null) return { prep: (st.prep || []).slice(), exec: (st.exec || []).slice(), std: true };
     return { prep: p || [], exec: e || [], std: false };
+  }
+  // ---- 段取りの帯（0.2.4）: 日付 ⇔ 帯の上の位置。月はどれも同じ幅（表の月の列にそろえる）・目は 1 日 ----
+  function ymd(y, m, d) { return y + '-' + (m < 10 ? '0' : '') + m + '-' + (d < 10 ? '0' : '') + d; }
+  function daysIn(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
+  function dayNo(s) { var p = String(s).split('-').map(Number); return Math.round(Date.UTC(p[0], p[1] - 1, p[2]) / 864e5); }
+  function dateOfNo(n) { var d = new Date(n * 864e5); return ymd(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()); }
+  function addDays(s, n) { return dateOfNo(dayNo(s) + n); }
+  /** 帯の期間（1月1日〜翌3月31日） */
+  function bandRange(year) { return { from: ymd(year, 1, 1), to: ymd(year + 1, 3, 31) }; }
+  /** 日付の位置（月の幅 w）。end＝その日の右の端。期間の外は端に寄せる */
+  function xOfDate(s, year, w, end) {
+    var p = String(s).split('-').map(Number), i = (p[0] - year) * 12 + p[1] - 1;
+    if (i < 0) return 0;
+    if (i >= NM) return NM * w;
+    return (i + (p[2] - (end ? 0 : 1)) / daysIn(p[0], p[1])) * w;
+  }
+  /** 位置 → その位置の日（期間の中に寄せる） */
+  function dateOfX(x, year, w) {
+    var i = Math.max(0, Math.min(NM - 1, Math.floor(x / w)));
+    var y = year + PERIOD[i].yOff, m = PERIOD[i].m, n = daysIn(y, m);
+    return ymd(y, m, Math.max(1, Math.min(n, Math.floor((x - i * w) / w * n) + 1)));
+  }
+  /** 段取りの行の帯 → { prep: {from,to}|null, exec: …, std }。日付が無い標準の行は、目安の月の初めの日〜終わりの日（std） */
+  function stepBars(st, year) {
+    function bar(a, b) { if (!a && !b) return null; a = a || b; b = b || a; if (a > b) { var t = a; a = b; b = t; } return { from: a, to: b }; }
+    var p = bar(st.pf, st.pt), e = bar(st.ef, st.et);
+    if (p || e) return { prep: p, exec: e, std: false };
+    function mon(list) {
+      if (!list || !list.length) return null;
+      var a = PERIOD[Math.min.apply(null, list)], b = PERIOD[Math.max.apply(null, list)];
+      if (!a || !b) return null;
+      return { from: ymd(year + a.yOff, a.m, 1), to: ymd(year + b.yOff, b.m, daysIn(year + b.yOff, b.m)) };
+    }
+    return { prep: mon(st.prep), exec: mon(st.exec), std: true };
+  }
+  /** 準備の終わりと実行の始まりが続いている（同じ日か次の日）なら、その間の日数（0・1）。ほかは -1 */
+  function bandGap(bars) {
+    if (!bars.prep || !bars.exec) return -1;
+    var g = dayNo(bars.exec.from) - dayNo(bars.prep.to);
+    return g === 0 || g === 1 ? g : -1;
+  }
+  /**
+   * 帯を動かした後の帯。part＝'prep'|'exec'、how＝'move'（つかんだ所 grab〈位置〉のまま動かす）|'l'|'r'（端）|'edge'（準備と実行の境だけ）。
+   * x＝帯の上の位置（月の幅 w）。期間の外へは出さない・開始は終了より後にしない・長さは動かしても同じ。
+   */
+  function dragBars(b0, part, how, x, grab, year, w) {
+    var rg = bandRange(year), lo = dayNo(rg.from), hi = dayNo(rg.to);
+    var out = { prep: b0.prep && { from: b0.prep.from, to: b0.prep.to }, exec: b0.exec && { from: b0.exec.from, to: b0.exec.to }, std: b0.std };
+    if (how === 'edge') {
+      var gap = bandGap(b0); if (gap < 0) return out;
+      var e0 = dayNo(dateOfX(x, year, w));
+      e0 = Math.max(dayNo(b0.prep.from) + gap, Math.min(dayNo(b0.exec.to), e0));
+      out.exec.from = dateOfNo(e0); out.prep.to = dateOfNo(e0 - gap);
+      return out;
+    }
+    var b = out[part]; if (!b) return out;
+    var f = dayNo(b.from), t = dayNo(b.to);
+    if (how === 'move') {
+      var len = t - f, nf = dayNo(dateOfX(x - grab, year, w));
+      nf = Math.max(lo, Math.min(Math.max(lo, hi - len), nf));
+      b.from = dateOfNo(nf); b.to = dateOfNo(nf + len);
+    } else if (how === 'l') b.from = dateOfNo(Math.min(t, dayNo(dateOfX(x, year, w))));
+    else if (how === 'r') b.to = dateOfNo(Math.max(f, dayNo(dateOfX(x, year, w))));
+    return out;
+  }
+  /** 帯 → 書く日付の欄（前の値と違う欄だけ・目安の帯をつかんだときは、もう片方の目安も日付にする） → { dates, before } か null */
+  function barDates(st, bars) {
+    var d = {}, b = {}, n = 0;
+    [['prep', 'pf', 'pt'], ['exec', 'ef', 'et']].forEach(function (x) {
+      var bar = bars[x[0]]; if (!bar) return;
+      [[x[1], bar.from], [x[2], bar.to]].forEach(function (kv) { var cur = st[kv[0]] || ''; if (cur !== kv[1]) { d[kv[0]] = kv[1]; b[kv[0]] = cur; n++; } });
+    });
+    return n ? { dates: d, before: b } : null;
+  }
+  /** 帯の字（6/1（月）〜6/30（火）・30日） */
+  function barText(bar) {
+    function md(s) { var p = s.split('-').map(Number); return p[1] + '/' + p[2] + '（' + '日月火水木金土'.charAt(new Date(Date.UTC(p[0], p[1] - 1, p[2])).getUTCDay()) + '）'; }
+    return md(bar.from) + '〜' + md(bar.to) + '・' + (dayNo(bar.to) - dayNo(bar.from) + 1) + '日';
   }
   /** 今月（年度の前なら段取りの始まりの月）にかかる段取り → { idx, label, list, done, remain } */
   function stepsThisMonth(steps, year, now) {
@@ -589,8 +688,9 @@
     PERIOD: PERIOD, NM: NM, OPS_FROM: OPS_FROM, CREDIT: CREDIT, DEPT_COLORS: DEPT_COLORS, HEADS: HEADS, KEYS: KEYS, FIRST_ROW: FIRST_ROW, HEAD_ROW: HEAD_ROW, FIRST_MONTH_COL: FIRST_MONTH_COL,
     STEP_SHEET: STEP_SHEET, STEP_HEADS: STEP_HEADS, STEP_FIELDS: STEP_FIELDS, STEP_STATUS: STEP_STATUS, STEP_TEXT_MAX: STEP_TEXT_MAX, STEP_BAND_COL: STEP_BAND_COL,
     AREA_ALL: AREA_ALL, isInstore: isInstore, classOfText: classOfText, simpleSheetFiles: simpleSheetFiles,
-    sum: sum, fmt: fmt, kyen: kyen, nfkc: nfkc, readNum: readNum, janOf: janOf, janOk: janOk, calc: calc, lossMissing: lossMissing,
+    sum: sum, fmt: fmt, kyen: kyen, nfkc: nfkc, readNum: readNum, janOf: janOf, janOk: janOk, calc: calc, lossMissing: lossMissing, splitByArea: splitByArea,
     readDate: readDate, dateLabel: dateLabel, serialOf: serialOf, phaseOf: phaseOf, stepMonths: stepMonths, stepsThisMonth: stepsThisMonth,
+    addDays: addDays, bandRange: bandRange, xOfDate: xOfDate, dateOfX: dateOfX, stepBars: stepBars, bandGap: bandGap, dragBars: dragBars, barDates: barDates, barText: barText,
     templateFiles: templateFiles, writePlanBook: writePlanBook, zipScan: zipScan, checkUpload: checkUpload, gridsOf: gridsOf,
     readPlanGrid: readPlanGrid, diffImport: diffImport, readStepGrid: readStepGrid, diffSteps: diffSteps, importBody: importBody
   };

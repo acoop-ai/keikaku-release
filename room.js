@@ -123,17 +123,47 @@
   function needCheck(it) { return it.catSt === 'check'; }
   /** 惣菜の行で原価（納価）の無い行（番号表・デリカプランナー・POS のどれにも無かった・手でも入れていない） */
   function noCost(it) { return it.dept === '惣菜' && (it.cost === null || it.cost === undefined || it.cost === ''); }
+  /** 探される字: 品名・分類・メーカー・規格・番号。全社の1行は、エリアの元の名前と番号も（( ) を外した名前でも、元の名前でも当たる） */
+  function srcText(it) { return [it.name, it.cat, it.maker, it.spec, it.jan].concat(it.split ? it.split.a.map(function (p) { return p.name + ' ' + p.code; }) : []).join(' '); }
   function filteredItems() {
-    var Q = query();
-    return R.D.items.filter(function (it) {
-      if (!inDept(it)) return false;
-      if (R.area !== '全部' && areaOf(it) !== R.area) return false;
-      if (R.only === 'check' && !needCheck(it)) return false;
-      if (R.only === 'nocost' && !noCost(it)) return false;
-      if (!Q.q) return true;
-      if (Q.digits && String(it.jan).indexOf(Q.digits) >= 0) return true;
-      return hitQ(Q, it.id, [it.name, it.cat, it.maker, it.spec, it.jan].join(' '));
+    var Q = query(), out = [];
+    var one = R.area !== '全部' && R.area !== P.AREA_ALL;          // エリアのチップ: 全社の1行は、そのエリアの分の行（見るだけ）にして出す
+    R.splitById = Object.create(null);
+    R.D.items.forEach(function (it) {
+      if (!inDept(it)) return;
+      var x = it;
+      if (R.area !== '全部' && areaOf(it) !== R.area) {
+        if (!one || areaOf(it) !== P.AREA_ALL || !(x = splitRow(it, R.area))) return;
+      }
+      if (R.only === 'check' && !needCheck(it)) return;
+      if (R.only === 'nocost' && !noCost(it)) return;
+      if (Q.q && !(Q.digits && (String(it.jan).indexOf(Q.digits) >= 0 || String(x.jan).indexOf(Q.digits) >= 0)) && !hitQ(Q, it.id, srcText(it))) return;
+      if (x !== it) R.splitById[x.id] = x;
+      out.push(x);
     });
+    return out;
+  }
+  /**
+   * 全社の1行の、そのエリアの分（見るだけの行・0.2.2）。名前と番号はそのエリアの元の物。
+   * 月の数は全社の行の数を、前年のエリアの割合で分けた物（P.splitByArea・エリアを足すと全社）。平均売価・納価・ロス率は全社の行と同じ。
+   */
+  function splitRow(it, area) {
+    var sp = it.split; if (!sp || !sp.a) return null;
+    var part = sp.a.filter(function (p) { return p.a === area; })[0]; if (!part) return null;
+    return { id: it.id + '~' + area, of: it, area: area, dept: it.dept, name: part.name, jan: part.code, cat: it.cat, catCode: it.catCode, catSt: it.catSt, maker: it.maker, spec: it.spec,
+      price: it.price, cost: it.cost, loss: it.loss, costSrc: it.costSrc, src: it.src, ver: it.ver,
+      months: P.splitByArea(sp.a, it.months)[area], ly: it.ly ? P.splitByArea(sp.a, it.ly)[area] : part.ly.slice() };
+  }
+  function rowOf(id) { return R.byId[id] || (R.splitById && R.splitById[id]) || null; }
+  /** エリアで名前が違う品: エリアごとの元の名前と番号（吹き出しと、押して出す並び） */
+  function namesText(sp) { return sp.a.map(function (p) { return p.a + ': ' + p.name + '（' + p.code + '）'; }).join('／'); }
+  function nameDiffTag(it) { return el('button', { type: 'button', class: 'tag namediff', 'data-help': 'nameDiff', 'data-names': namesText(it.split), 'aria-expanded': 'false', 'aria-label': it.name + ' エリアで名前が違う（押すとエリアごとの元の名前）', text: 'エリアで名前が違う' }); }
+  function toggleNames(b) {
+    var nm = b.closest('td'), box = nm && nm.querySelector('.names'), it = R.byId[b.closest('tr').getAttribute('data-id')];
+    if (box) { box.remove(); b.setAttribute('aria-expanded', 'false'); return; }
+    if (!it || !it.split) return;
+    nm.appendChild(el('span', { class: 'names' }, it.split.a.map(function (p) { return el('span', null, el('span', { class: 'tag area', text: p.a }), p.name, el('span', { class: 'hint', text: '　' + p.code })); })));
+    b.setAttribute('aria-expanded', 'true');
   }
   function filteredSteps() {
     var Q = query(); var idx = R.stepFilter === 'month' ? P.stepsThisMonth([], year(), R.now).idx : -1;
@@ -146,7 +176,7 @@
   /** 探す鍵は、表を出したあと手の空いた間に作っておく（はじめて探すときに待たせない） */
   function warmKeys() {
     if (!SN) return;
-    var list = R.D.items.map(function (it) { return [it.id, [it.name, it.cat, it.maker, it.spec, it.jan].join(' ')]; })
+    var list = R.D.items.map(function (it) { return [it.id, srcText(it)]; })
       .concat(R.D.steps.map(function (s) { return ['s' + s.id, [s.name, s.owner, s.memo, s.guide].join(' ')]; }));
     var i = 0;
     (function step() { var t0 = performance.now(); while (i < list.length && performance.now() - t0 < 12) { keyOf(list[i][0], list[i][1]); i++; } if (i < list.length) setTimeout(step, 30); })();
@@ -334,7 +364,8 @@
       el('span', null, el('span', { class: 'sw loss' }), '生鮮でロス率が空'),
       el('span', null, el('span', { class: 'badge chk', text: '確かめて' }), '分類を一覧から選ぶ'),
       el('span', { text: '見出しに手を置く（押す）と、何を書くかが出ます' }),
-      w ? el('span', { text: '手を止めると自動保存・Enter で下の行へ' }) : null));
+      w ? el('span', { text: '手を止めると自動保存・Enter で下の行へ' }) : null,
+      list.some(function (x) { return x.of; }) ? el('span', null, el('span', { class: 'tag split', text: '全社の行の' + R.area + 'の分' }), '前年の' + R.area + 'の割合で分けた数（見るだけ・書くのは「全社」）') : null));
     var pp = pairPanel(); if (pp) R.el.appendChild(pp);
     R.stageEl = el('div', { id: 'stage' }); R.el.appendChild(R.stageEl);
     var table = el('table', { class: 'g', id: 'tPlan' });
@@ -466,12 +497,13 @@
     return tr;
   }
   function planRow(it) {
+    if (it.of) return splitPlanRow(it);
     var tr = R.rowTpl.cloneNode(true); var w = canWrite(it.dept);
     tr.setAttribute('data-id', it.id);
     var nm = tr.firstChild; nm.style.borderLeft = '5px solid ' + deptColor(it.dept).accent;
     if (w) { var ni = el('input', { class: 't', 'data-f': 'name', autocomplete: 'off', 'aria-label': '品名', value: it.name }); ni._o = it.name; nm.appendChild(ni); }
     else nm.appendChild(el('b', { text: it.name }));
-    nm.appendChild(el('span', { class: 'sub' }, it.dept + '・', areaOf(it) !== P.AREA_ALL ? el('span', { class: 'tag area', 'data-help': 'area', text: areaOf(it) }) : null, el('span', { 'data-help': 'jan', text: it.jan }), it.spec ? '・' + it.spec : null));
+    nm.appendChild(el('span', { class: 'sub' }, it.dept + '・', areaOf(it) !== P.AREA_ALL ? el('span', { class: 'tag area', 'data-help': 'area', text: areaOf(it) }) : null, el('span', { 'data-help': 'jan', text: it.jan }), it.spec ? '・' + it.spec : null, it.split && it.split.d ? nameDiffTag(it) : null));
     catCell(tr.querySelector('td.cat'), it, w);
     var ins = tr.getElementsByTagName('input');
     for (var i = 0; i < ins.length; i++) {
@@ -483,6 +515,25 @@
     }
     if (!w) { var rb = tr.querySelector('button.rm'); if (rb) rb.remove(); }
     refreshRow(tr, it);
+    return tr;
+  }
+  /** 全社の1行のエリアの分の行（見るだけ: 欄は書けない・消す無し）。数は全社の行で書く */
+  function splitPlanRow(x) {
+    var tr = R.rowTpl.cloneNode(true);
+    tr.setAttribute('data-id', x.id); tr.className = 'split';
+    var nm = tr.firstChild; nm.style.borderLeft = '5px solid ' + deptColor(x.dept).accent;
+    nm.appendChild(el('b', { text: x.name }));
+    nm.appendChild(el('span', { class: 'sub' }, x.dept + '・', el('span', { class: 'tag area', 'data-help': 'area', text: x.area }), el('span', { 'data-help': 'jan', text: x.jan }), x.spec ? '・' + x.spec : null,
+      el('span', { class: 'tag split', 'data-help': 'split', text: '全社の行の' + x.area + 'の分' })));
+    var ct = tr.querySelector('td.cat'); clear(ct); ct.appendChild(el('span', { text: catLabel(x) }));
+    var ins = tr.getElementsByTagName('input');
+    for (var i = 0; i < ins.length; i++) {
+      var inp = ins[i], f = inp.getAttribute('data-f');
+      inp.value = showV(f, valOf(x, f)); inp.readOnly = true; inp.tabIndex = -1;
+      inp.setAttribute('aria-label', x.name + ' ' + fieldLabel(f) + '（' + x.area + 'の分・見るだけ）');
+    }
+    var rb = tr.querySelector('button.rm'); if (rb) rb.remove();
+    refreshRow(tr, x);
     return tr;
   }
   // ---- 分類: 候補を取り込んだ部門は一覧から選ぶ（自動で入る・確かめては選ぶと確かめ済み）。取り込む前の部門は字のまま ----
@@ -546,11 +597,13 @@
   /** 手を置いた欄に足す1行（前年の同じ月・分類のいきさつ） */
   function helpExtra(node, key) {
     if (!R || !node.closest) return null;
-    var tr = node.closest('tr[data-id]'), it = tr && R.byId[tr.getAttribute('data-id')];
+    if (key === 'nameDiff') return node.getAttribute('data-names') || null;
+    var tr = node.closest('tr[data-id]'), it = tr && rowOf(tr.getAttribute('data-id'));
     if (!it) return null;
+    if (key === 'split' && it.of) return '全社の行: ' + it.of.name + '（' + it.of.jan + '）';
     if (key === 'm') {
       var inp = node.querySelector ? node.querySelector('input[data-f]') : null; var m = inp ? Number(inp.getAttribute('data-f').slice(1)) : -1;
-      if (m >= 0 && it.ly) return '前年の同じ月（POS）: ' + P.fmt(it.ly[m] || 0) + '（' + P.PERIOD[m].label + '）';
+      if (m >= 0 && it.ly) return '前年の同じ月（POS' + (it.of ? '・' + it.area : '') + '）: ' + P.fmt(it.ly[m] || 0) + '（' + P.PERIOD[m].label + '）';
       return null;
     }
     if (key === 'cat' && it.catSt) return 'この行: ' + ({ auto: '自動で入れた', check: '確かめて（一覧から選ぶ）', ok: '確かめ済み' }[it.catSt] || '') + (it.catAt ? '・' + it.catAt.slice(5, 16) : '') + (it.catBy ? '・' + it.catBy : '');
@@ -588,7 +641,7 @@
       var t = $('#tPlan'); if (!t) return;
       var ms = []; for (var m = 0; m < P.NM; m++) ms.push(0);
       var qty = 0, jm = 0, sales = 0, gross = 0, n = 0;
-      (R.shown || []).forEach(function (it) { if (!R.byId[it.id]) return; n++; for (var m2 = 0; m2 < P.NM; m2++) ms[m2] += it.months[m2] || 0; var c = P.calc(it); qty += c.qty; jm += c.jm; sales += c.sales || 0; gross += c.gross || 0; });
+      (R.shown || []).forEach(function (it) { if (!R.byId[it.of ? it.of.id : it.id]) return; n++; for (var m2 = 0; m2 < P.NM; m2++) ms[m2] += it.months[m2] || 0; var c = P.calc(it); qty += c.qty; jm += c.jm; sales += c.sales || 0; gross += c.gross || 0; });
       $('#totName').textContent = '計（' + n + ' 品）';
       for (var m3 = 0; m3 < P.NM; m3++) t.querySelector('th[data-t="m' + m3 + '"]').textContent = ms[m3] ? P.fmt(ms[m3]) : '';
       t.querySelector('th[data-t="jm"]').textContent = P.fmt(jm);
@@ -622,6 +675,7 @@
     tb.addEventListener('click', function (e) {
       var b = e.target.closest('button.rm'); if (b) { removeClick(b, 'item'); return; }
       var cb = e.target.closest('button.catb'); if (cb) { openCat(cb); return; }
+      var nd = e.target.closest('button.namediff'); if (nd) { toggleNames(nd); return; }
       var ok = e.target.closest('button.catok'); if (ok) { var tr = ok.closest('tr'), it = R.byId[tr.dataset.id]; if (it && it.catCode) { sendCat(it, tr, it.catCode); var nb = tr.querySelector('button.catb'); if (nb) nb.focus(); } }
     });
   }
@@ -761,7 +815,7 @@
     R.el.appendChild(el('div', { class: 'legend' },
       el('span', null, el('span', { class: 'sw prep' }), '準備の期間'), el('span', null, el('span', { class: 'sw exec' }), '実行の期間'),
       el('span', null, el('span', { class: 'sw std' }), '目安（日付を入れる前・本部の標準の月）'), el('span', { text: '太い枠＝今月' }),
-      w ? el('span', { text: '日付と進み具合は選んだらすぐ保存' }) : null));
+      w ? el('span', { text: '帯はつかんで動かす（端＝伸び縮み・準備と実行の境＝境だけ・1日ずつ）・日付と進み具合は選んだらすぐ保存' }) : null));
     R.stageEl = el('div', { id: 'stage' }); R.el.appendChild(R.stageEl);
     var cur = curIdx();
     var thead = el('thead'), hr = el('tr', { class: 'hd' });
@@ -774,6 +828,9 @@
     thead.appendChild(hr);
     var table = el('table', { class: 'g', id: 'tStep' }, thead); var tb = el('tbody'); table.appendChild(tb);
     R.el.appendChild(el('div', { class: 'tbl-wrap', id: 'stepWrap' }, table));
+    var hs = thead.querySelectorAll('th.bd');                            // 帯の幅＝月の列 15 本の幅（測るのは見出しだけ・1回）
+    var lw = hs.length === P.NM ? +(hs[P.NM - 1].getBoundingClientRect().right - hs[0].getBoundingClientRect().left).toFixed(2) : 0;
+    if (lw > 0) table.style.setProperty('--lanew', lw + 'px');
     var blankDepts = writableInView();
     if (!list.length) R.el.appendChild(el('p', { class: 'empty', text: R.stepFilter === 'month' ? '今月にかかる段取りはありません。「全部」で全部の行を出します。' : '当てはまる段取りがありません。' }));
     bindFileButtons();
@@ -782,26 +839,132 @@
     renderRows(tb, list, stepRow, function () { if (blankDepts.length && R.stepFilter !== 'month') tb.appendChild(blankStepRow(blankDepts)); });
     if (R.stage) showStage();
   }
-  /** 帯（15か月）の升を、その場で塗り直す（升は行の形に最初からある） */
+  /** 帯（15か月）: 今月の枠と、準備・実行の帯（1日の目・升は行の形に最初からある） */
   function bandCells(tr, s, cur) {
-    var mm = P.stepMonths(s, year());
     var cells = tr.querySelectorAll('td.bd');
-    for (var i = 0; i < cells.length; i++) {
-      var ex = mm.exec.indexOf(i) >= 0, pr = !ex && mm.prep.indexOf(i) >= 0, td = cells[i];
-      td.className = 'bd' + (i === cur ? ' cur' : '');
-      var cls = ex || pr ? (ex ? 'ex' : 'pr') + (mm.std ? ' sd' : '') : '';
-      var ic = td.firstChild;
-      if (!cls) { if (ic) td.removeChild(ic); }
-      else if (ic) ic.className = cls; else td.appendChild(el('i', { class: cls }));
-    }
+    for (var i = 0; i < cells.length; i++) { var c = 'bd' + (i === cur ? ' cur' : ''); if (cells[i].className !== c) cells[i].className = c; }
+    drawBars(tr, P.stepBars(s, year()));
   }
+  /** 帯の位置と幅（月の列にそろえた %・期間の外の帯は出さない） */
+  function drawBars(tr, bars) {
+    var lane = tr.querySelector('.lane'); if (!lane) return;
+    var y = year(), w = 100 / P.NM, rg = P.bandRange(y);
+    ['prep', 'exec'].forEach(function (k, j) {
+      var e = lane.children[j], b = bars[k];
+      if (!b || b.to < rg.from || b.from > rg.to) { e.hidden = true; return; }
+      var l = P.xOfDate(b.from, y, w), r = P.xOfDate(b.to, y, w, true);
+      e.hidden = false; e.style.left = l + '%'; e.style.width = (r - l) + '%';
+      var c = 'bar ' + (k === 'prep' ? 'pr' : 'ex') + (bars.std ? ' sd' : '') + (e.classList.contains('grab') ? ' grab' : '');
+      if (e.className !== c) e.className = c;
+    });
+  }
+
+  // ---- 帯をつかんで動かす（0.2.4・本物のマウス・ペン。指は日付の欄で）: 真ん中＝動かす・端＝伸び縮み・準備と実行の境＝境だけ・目は 1 日 ----
+  //   動かしている間は窓口に行かない（離してから1回だけ送る）。描き直すのはその行の帯2本だけ。Esc・つかみが切れた＝元に戻す。
+  var BD = null, bdRaf = 0, bdX = 0, bdY = 0, BAND_EDGE = 6;
+  function bandMode(x, bar) {
+    var tr = bar.closest('tr[data-sid]'), s = tr && R.stepById[tr.dataset.sid]; if (!s) return null;
+    var bars = P.stepBars(s, year()), part = bar.getAttribute('data-part'), r = bar.getBoundingClientRect();
+    if (P.bandGap(bars) >= 0) {
+      var lane = bar.parentNode, pe = lane.children[0], ee = lane.children[1];
+      if (!pe.hidden && !ee.hidden && Math.abs(x - (pe.getBoundingClientRect().right + ee.getBoundingClientRect().left) / 2) <= BAND_EDGE) return { s: s, tr: tr, bars: bars, part: part, how: 'edge' };
+    }
+    var how = r.width >= 3 * BAND_EDGE ? (x - r.left <= BAND_EDGE ? 'l' : r.right - x <= BAND_EDGE ? 'r' : 'move') : (x < r.left ? 'l' : x > r.right ? 'r' : 'move');
+    return { s: s, tr: tr, bars: bars, part: part, how: how };
+  }
+  function bandHover(e) {
+    var bar = e.target.closest && e.target.closest('.bar'); if (!bar || !bar.closest('tr.cw')) return;
+    var m = bandMode(e.clientX, bar), c = !m ? '' : m.how === 'move' ? 'grab' : 'ew-resize';
+    if (bar.style.cursor !== c) bar.style.cursor = c;
+  }
+  function bandDown(e) {
+    if (e.button !== 0 || e.pointerType === 'touch' || BD) return;
+    var bar = e.target.closest && e.target.closest('.bar'); if (!bar) return;
+    var tr = bar.closest('tr.cw'); if (!tr) return;
+    var m = bandMode(e.clientX, bar); if (!m || !canWrite(m.s.dept)) return;
+    e.preventDefault();
+    var lr = bar.parentNode.getBoundingClientRect(), w = lr.width / P.NM, b = m.bars[m.part];
+    BD = { m: m, el: bar, id: e.pointerId, x0: e.clientX, left: lr.left, w: w, grab: b ? e.clientX - lr.left - P.xOfDate(b.from, year(), w) : 0, on: false, key: '' };
+    try { bar.setPointerCapture(e.pointerId); } catch (_) { /* 取れなくても、離した所で終わる */ }
+  }
+  function bandMove(e) {
+    if (!BD) { bandHover(e); return; }
+    if (e.pointerId !== BD.id) return;
+    if (!BD.on) { if (Math.abs(e.clientX - BD.x0) < 3) return; BD.on = true; bandStart(); }
+    bdX = e.clientX; bdY = e.clientY;
+    if (!bdRaf) bdRaf = requestAnimationFrame(bandFrame);
+  }
+  function bandStart() {
+    if (root.KeikakuHelp) root.KeikakuHelp.hide();
+    BD.m.tr.classList.add('drag'); (BD.m.how === 'edge' ? Array.prototype.slice.call(BD.el.parentNode.children) : [BD.el]).forEach(function (b) { b.classList.add('grab'); });
+    document.body.classList.add(BD.m.how === 'move' ? 'bdrag-move' : 'bdrag-size');
+    BD.tip = el('div', { class: 'btip', role: 'status' }); document.body.appendChild(BD.tip);
+  }
+  function bandAt(d, x) { return P.dragBars(d.m.bars, d.m.part, d.m.how, x - d.left, d.grab, year(), d.w); }
+  function bandFrame() {
+    bdRaf = 0; if (!BD || !BD.on) return;
+    var t0 = performance.now(), nb = bandAt(BD, bdX), key = JSON.stringify([nb.prep, nb.exec]);
+    if (key !== BD.key) {
+      BD.key = key; drawBars(BD.m.tr, nb);
+      var m = BD.m, t = m.how === 'edge' ? '準備 ' + P.barText(nb.prep) + '／実行 ' + P.barText(nb.exec) : (m.part === 'prep' ? '準備 ' : '実行 ') + P.barText(nb[m.part]);
+      BD.tip.textContent = t + (m.bars.std ? '（目安を日付にする）' : '');
+    }
+    var tf = bdX > window.innerWidth / 2 ? 'translate(' + Math.round(bdX - 14) + 'px,' + Math.round(Math.max(4, bdY - 40)) + 'px) translateX(-100%)' : 'translate(' + Math.round(bdX + 14) + 'px,' + Math.round(Math.max(4, bdY - 40)) + 'px)';   // 札の大きさを測らない（1コマを軽く）
+    if (BD.tf !== tf) { BD.tip.style.transform = tf; BD.tf = tf; }
+    R.perf.bandFrame = Math.max(R.perf.bandFrame || 0, performance.now() - t0);
+  }
+  function bandClear(d) {
+    d.m.tr.classList.remove('drag'); document.body.classList.remove('bdrag-move', 'bdrag-size');
+    Array.prototype.slice.call(d.el.parentNode.children).forEach(function (b) { b.classList.remove('grab'); });
+    if (d.tip && d.tip.parentNode) d.tip.parentNode.removeChild(d.tip);
+    try { d.el.releasePointerCapture(d.id); } catch (_) { /* もう外れている */ }
+  }
+  function bandCancel() {
+    var d = BD; BD = null; if (bdRaf) { cancelAnimationFrame(bdRaf); bdRaf = 0; }
+    if (!d) return;
+    if (d.on) { bandClear(d); bandCells(d.m.tr, d.m.s, curIdx()); }
+  }
+  function bandUp(e) {
+    if (!BD || e.pointerId !== BD.id) return;
+    var d = BD; BD = null; if (bdRaf) { cancelAnimationFrame(bdRaf); bdRaf = 0; }
+    if (!d.on) return;                                                  // 押しただけ（動かしていない）
+    var t0 = performance.now(), s = d.m.s;
+    var nb = bandAt(d, e.clientX);
+    bandClear(d);
+    var body = P.barDates(s, nb);
+    if (!body) { bandCells(d.m.tr, s, curIdx()); return; }
+    commitBand(d.m.tr, s, body, t0);
+  }
+  /** 離した帯を、すぐ画面に入れてから送る（日付の欄も同じ値に・送りは1回・食い違いはいまの日付に戻す） */
+  function commitBand(tr, s, body, t0) {
+    var prev = {}, keys = Object.keys(body.dates);
+    keys.forEach(function (k) { prev[k] = s[k] || ''; s[k] = body.dates[k]; });
+    syncStepRow(tr, s); renderNow();
+    R.perf.bandDrop = performance.now() - t0;
+    var anchor = tr.querySelector('.lane'), opId = newOpId();
+    function revert(msg) {
+      keys.forEach(function (k) { if (s[k] === body.dates[k]) s[k] = prev[k]; });
+      syncStepRow(tr, s); renderNow(); pop(anchor, msg || '保存できませんでした');
+    }
+    enqueue(function () { return R.api('saveStepDates', { id: s.id, dates: body.dates, before: body.before, opId: opId }); }).then(function (res) {
+      if (res && res.ok) {
+        s.ver = res.item.ver; s.at = res.item.at; if (res.item.by) s.by = res.item.by;
+        keys.forEach(function (k) { if (s[k] === body.dates[k] && res.item[k] !== body.dates[k]) s[k] = res.item[k]; });
+        syncStepRow(tr, s); R.perf.bandSave = performance.now() - t0;
+      } else if (res && res.conflict) { Object.assign(s, res.item); syncStepRow(tr, s); renderNow(); pop(anchor, res.message || 'ほかの人が先に日付を直していました。いまの日付にしました。'); }
+      else revert(res && res.message);
+    }, function (e) { revert(e.message); });
+  }
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && BD && BD.on) { e.preventDefault(); bandCancel(); } });
+  window.addEventListener('blur', function () { if (BD) bandCancel(); });
   /** 段取りの行の形を1回だけ作る（行ごとに写して値を入れる・描く速さ） */
   function stepRowTpl() {
     var y = year();
     var tr = el('tr');
     tr.appendChild(el('td', { class: 'stick nm l' }));
     tr.appendChild(el('td', null, el('select', { 'data-sf': 'status' }, P.STEP_STATUS.map(function (o) { return el('option', { value: o, text: o }); }))));
-    for (var i = 0; i < P.NM; i++) tr.appendChild(el('td', { class: 'bd' }));
+    for (var i = 0; i < P.NM; i++) tr.appendChild(el('td', { class: 'bd' }, i ? null : el('div', { class: 'lane' },
+      el('i', { class: 'bar pr', 'data-part': 'prep', 'data-help': 'band', hidden: true }), el('i', { class: 'bar ex', 'data-part': 'exec', 'data-help': 'band', hidden: true }))));
     ['pf', 'pt', 'ef', 'et'].forEach(function (k) { tr.appendChild(el('td', null, el('input', { type: 'date', class: 'd', 'data-sf': k, min: (y - 1) + '-07-01', max: (y + 1) + '-06-30' }))); });
     tr.appendChild(el('td', { class: 'own l' }, el('input', { class: 't', 'data-sf': 'owner', autocomplete: 'off', maxlength: String(P.STEP_TEXT_MAX.owner) })));
     tr.appendChild(el('td', { class: 'memo l' }, el('input', { class: 't', 'data-sf': 'memo', autocomplete: 'off', maxlength: String(P.STEP_TEXT_MAX.memo) })));
@@ -812,7 +975,7 @@
     var w = canWrite(s.dept), cur = curIdx();
     if (!R.stepTpl || R.stepTplYear !== year()) { R.stepTpl = stepRowTpl(); R.stepTplYear = year(); }
     var tr = R.stepTpl.cloneNode(true);
-    tr.setAttribute('data-sid', s.id);
+    tr.setAttribute('data-sid', s.id); if (w) tr.className = 'cw';
     var nm = tr.firstChild; nm.style.borderLeft = '5px solid ' + deptColor(s.dept).accent;
     if (!s.std && w) { var ni = el('input', { class: 't', 'data-sf': 'name', autocomplete: 'off', 'aria-label': '実施項目', value: s.name, maxlength: String(P.STEP_TEXT_MAX.name) }); ni._o = s.name; nm.appendChild(ni); }
     else nm.appendChild(el('b', { text: s.name }));
@@ -854,6 +1017,11 @@
       else if (e.key === 'Escape' && t.dataset.sf && t._o !== undefined) { clearTimeout(t._t); R.timers.delete(t); t.value = t._o; }
     });
     tb.addEventListener('click', function (e) { var b = e.target.closest('button.rm'); if (b) removeClick(b, 'step'); });
+    tb.addEventListener('pointerdown', bandDown);
+    tb.addEventListener('pointermove', bandMove);
+    tb.addEventListener('pointerup', bandUp);
+    tb.addEventListener('pointercancel', bandCancel);
+    tb.addEventListener('lostpointercapture', function (e) { if (BD && e.pointerId === BD.id) bandCancel(); });
   }
   function flushStep(inp) {
     clearTimeout(inp._t); R.timers.delete(inp);
@@ -997,6 +1165,7 @@
     var isPlan = R.view === 'plan', tb = $(isPlan ? '#tPlan tbody' : '#tStep tbody');
     if (!tb) { render(); return; }
     var list = isPlan ? filteredItems() : filteredSteps(), key = isPlan ? 'id' : 'sid', pre = isPlan ? '' : 's';
+    if (isPlan && list.some(function (x) { return x.of; })) { render(); return; }
     var byId = isPlan ? R.byId : R.stepById, build = isPlan ? planRow : stepRow, seen = Object.create(null);
     $$('tr[data-' + key + ']', tb).forEach(function (tr) {
       var id = tr.getAttribute('data-' + key), x = byId[id]; seen[id] = 1;

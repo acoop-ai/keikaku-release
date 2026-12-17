@@ -93,14 +93,24 @@
   function inPlan(c) {
     return C.items().some(function (it) { return it.src === c.key || (c.kind === 'JAN' && (it.area || P.AREA_ALL) === P.AREA_ALL && it.jan === c.code); });
   }
+  /** 探される字: 品名と、全社の1行はエリアの元の名前も（( ) を外した名前でも、元の名前でも当たる・0.2.2） */
+  function candText(c) { return [c.name].concat(c.byArea ? c.byArea.map(function (p) { return p.name; }) : []).join(' '); }
   function hitQ(c) {
     var q = (C.q() || '').trim(); if (!q) return true;
-    if (/^\d{3,}$/.test(q) && c.code.indexOf(q) >= 0) return true;
-    if (!SN) return P.nfkc(c.name).toLowerCase().indexOf(P.nfkc(q).toLowerCase()) >= 0;
-    var k = S.keys[c.key] || (S.keys[c.key] = SN.key(c.name));
+    if (/^\d{3,}$/.test(q) && (c.code.indexOf(q) >= 0 || (c.byArea || []).some(function (p) { return p.code.indexOf(q) >= 0; }))) return true;
+    if (!SN) return P.nfkc(candText(c)).toLowerCase().indexOf(P.nfkc(q).toLowerCase()) >= 0;
+    var k = S.keys[c.key] || (S.keys[c.key] = SN.key(candText(c)));
     return SN.hit(k, SN.terms(q));
   }
-  function areaOk(c) { return S.area === '全部' || (S.area === P.AREA_ALL ? c.area === P.AREA_ALL || c.kind === 'JAN' : c.area === S.area); }
+  /** エリアのチップで出す形（出さない品は null）。エリアの名前のチップでは、全社の1行はそのエリアの分（元の名前・番号・数）で出す（0.2.2） */
+  function inArea(c) {
+    if (S.area === '全部') return c;
+    if (S.area === P.AREA_ALL) return c.area === P.AREA_ALL || c.kind === 'JAN' ? c : null;
+    if (c.area === S.area) return c;
+    var p = c.area === P.AREA_ALL && c.byArea ? c.byArea.filter(function (x) { return x.a === S.area; })[0] : null;
+    return p ? Object.assign({}, c, { name: p.name, code: p.code, qty: p.qty, amt: p.amt, stores: p.stores, ly: p.ly, price: p.qty > 0 ? Math.round(p.amt / p.qty) : c.price, part: S.area, nameDiff: false }) : null;
+  }
+  function namesText(c) { return c.byArea.map(function (p) { return p.a + ': ' + p.name + '（' + p.code + '）'; }).join('／'); }
   function check(c) { return !c.sure || !!(c.why && c.why.length); }
 
   // ---------------- 画面 ----------------
@@ -184,7 +194,9 @@
     pane.appendChild(el('div', { class: 'chips', role: 'group', 'aria-label': '出す品' }, el('span', { class: 'hint', text: '出す品' }), onlys.map(function (x) {
       return el('button', { type: 'button', class: 'chip' + (S.only === x[0] ? ' on' : '') + ((x[0] === 'check' && nCheck) || (x[0] === 'nocost' && nNo) ? ' warn' : ''), 'aria-pressed': String(S.only === x[0]), 'data-only': x[0], 'data-help': x[0] === 'nocost' ? 'cCost' : null, text: x[1], on: { click: function () { S.only = x[0]; draw($('#candBody'), d); } } });
     })));
-    var list = d.items.filter(function (c) { return areaOk(c) && hitQ(c) && (S.only !== 'check' || check(c)) && (S.only !== 'out' || !inPlan(c)) && (S.only !== 'nocost' || noCost(c)); });
+    var list = [];
+    d.items.forEach(function (c0) { var c = hitQ(c0) ? inArea(c0) : null; if (c && (S.only !== 'check' || check(c)) && (S.only !== 'out' || !inPlan(c)) && (S.only !== 'nocost' || noCost(c))) list.push(c); });
+    if (S.area !== '全部' && S.area !== P.AREA_ALL) list.sort(function (a, b) { return (b.amt - a.amt) || (a.rank - b.rank); });   // エリアの売上の順（全社の1行はそのエリアの分で）
     var bar = el('div', { class: 'acts candbar' });
     var addB = el('button', { type: 'button', class: 'btn pri', id: 'cAdd', 'data-help': 'cAdd', disabled: true, text: '選んだ品を計画に足す（0 品）' });
     var ly = el('input', { type: 'checkbox', id: 'cWithLy' }); ly.checked = S.withLy;
@@ -202,11 +214,12 @@
     list.forEach(function (c) {
       var inP = inPlan(c);
       var nm = el('td', { class: 'stick l nm' }, w ? el('input', { type: 'checkbox', class: 'csel', 'aria-label': c.name + ' を選ぶ' }) : null, w ? ' ' : null, el('b', { text: c.name }));
+      if (c.nameDiff && c.byArea) nm.appendChild(el('button', { type: 'button', class: 'tag namediff', 'data-help': 'nameDiff', 'data-names': namesText(c), 'aria-expanded': 'false', 'aria-label': c.name + ' エリアで名前が違う（押すとエリアごとの元の名前）', text: 'エリアで名前が違う' }));
       if (check(c)) nm.appendChild(el('span', { class: 'badge chk', 'data-help': 'cCheck', text: '確かめて' }));
       if (c.why && c.why.length) nm.appendChild(el('span', { class: 'sub', text: c.why.join('・') }));
       tb.appendChild(el('tr', { 'data-key': c.key, class: inP ? 'inplan' : null },
         nm, el('td', { class: 'num', text: String(c.rank) }),
-        el('td', { class: 'l', text: c.kind === 'JAN' ? '全社' : c.area }),
+        el('td', { class: 'l' }, c.kind === 'JAN' ? '全社' : c.area, c.part ? el('span', { class: 'tag split', 'data-help': 'split', text: c.part + 'の分' }) : null),
         el('td', { class: 'l code' }, c.kind === 'JAN' ? c.code : codeOf(d, c), c.kind === '店内' && !d.code[c.key] ? el('span', { class: 'tag', text: '見立て' }) : null),
         el('td', { class: 'l' }, cls[c.cat] ? c.cat + ' ' + cls[c.cat] : c.cat, c.sure ? null : el('span', { class: 'badge chk', text: '分かれる' })),
         el('td', { class: 'num', text: fmt(c.price) }), el('td', { class: 'num', text: fmt(P.sum(c.ly, P.OPS_FROM, P.NM)) }), el('td', { class: 'num', text: P.kyen(c.amt) }),
@@ -222,6 +235,14 @@
     }
     $$('input.csel', tb).forEach(function (cb) { cb.checked = !!S.sel[cb.closest('tr').getAttribute('data-key')]; });
     tb.addEventListener('change', function (e) { var cb = e.target; if (!cb.classList.contains('csel')) return; S.sel[cb.closest('tr').getAttribute('data-key')] = cb.checked; sync(); });
+    tb.addEventListener('click', function (e) {                // エリアで名前が違う: 押すと、品名のすぐ下にエリアごとの元の名前
+      var b = e.target.closest('button.namediff'); if (!b) return;
+      var td = b.closest('td'), box = td.querySelector('.names'), c = d.byKey[b.closest('tr').getAttribute('data-key')];
+      if (box) { box.remove(); b.setAttribute('aria-expanded', 'false'); return; }
+      if (!c || !c.byArea) return;
+      td.appendChild(el('span', { class: 'names' }, c.byArea.map(function (p) { return el('span', null, el('span', { class: 'tag area', text: p.a }), p.name, el('span', { class: 'hint', text: '　' + p.code })); })));
+      b.setAttribute('aria-expanded', 'true');
+    });
     var all = $('#cAll'); if (all) all.addEventListener('change', function () { $$('input.csel', tb).forEach(function (cb) { cb.checked = all.checked; S.sel[cb.closest('tr').getAttribute('data-key')] = all.checked; }); sync(); });
     ly.addEventListener('change', function () { S.withLy = ly.checked; });
     addB.addEventListener('click', function () {

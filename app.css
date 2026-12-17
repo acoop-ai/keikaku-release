@@ -133,11 +133,19 @@ tr.blank td.msg{color:var(--muted);font-size:13px;text-align:left;white-space:no
 /* 段取りの帯（15か月） */
 table.g th.bd,table.g td.bd{width:38px;min-width:38px;max-width:38px;padding:0;text-align:center;}
 table.g td.bd{height:32px;position:relative;}
-table.g td.bd i{position:absolute;left:0;right:0;top:8px;bottom:8px;}
-table.g td.bd i.pr{background:var(--prep);}
-table.g td.bd i.ex{background:var(--exec);}
-table.g td.bd i.sd.pr{background:#fff;border-top:1px dashed var(--exec);border-bottom:1px dashed var(--exec);}
-table.g td.bd i.sd.ex{background:repeating-linear-gradient(90deg,#9fbfe3 0 4px,#fff 4px 7px);}
+/* 段取りの帯（0.2.4）: 行の最初の月の升に、15 か月の幅の帯の置き場（--lanew）。帯は日付の位置（%）・目は 1 日 */
+table.g td.bd .lane{position:absolute;left:0;top:0;bottom:0;width:var(--lanew,570px);z-index:1;pointer-events:none;}
+table.g td.bd .bar{position:absolute;top:8px;bottom:8px;min-width:3px;box-sizing:border-box;pointer-events:auto;}
+table.g td.bd .bar::before{content:'';position:absolute;left:-6px;right:-6px;top:-8px;bottom:-8px;}
+table.g td.bd .bar.pr{background:var(--prep);}
+table.g td.bd .bar.ex{background:var(--exec);}
+table.g td.bd .bar.sd.pr{background:#fff;border-top:1px dashed var(--exec);border-bottom:1px dashed var(--exec);}
+table.g td.bd .bar.sd.ex{background:repeating-linear-gradient(90deg,#9fbfe3 0 4px,#fff 4px 7px);}
+table.g tr.cw td.bd .bar{cursor:grab;}
+table.g td.bd .bar.grab{box-shadow:0 0 0 2px #0f172a;}
+body.bdrag-move,body.bdrag-move *{cursor:grabbing !important;user-select:none;}
+body.bdrag-size,body.bdrag-size *{cursor:ew-resize !important;user-select:none;}
+.btip{position:fixed;left:0;top:0;z-index:90;background:#0f172a;color:#fff;font-size:13px;font-weight:700;padding:5px 9px;border-radius:7px;pointer-events:none;white-space:nowrap;box-shadow:0 4px 12px rgba(15,23,42,.2);}
 table.g thead th.bd.cur{box-shadow:inset 0 -3px 0 #0f172a;}
 table.g td.bd.cur{box-shadow:inset 2px 0 0 #0f172a,inset -2px 0 0 #0f172a;}
 
@@ -238,6 +246,13 @@ table.g td.bd.cur{box-shadow:inset 2px 0 0 #0f172a,inset -2px 0 0 #0f172a;}
 .badge.chk{background:#fff7ed;color:#9a3412;border:1px solid #fdba74;}
 .tag.area{background:#ecfdf5;color:#065f46;}
 .tag.auto{background:#f1f5f9;color:#475569;font-weight:400;}
+.tag.split{background:#eef2ff;color:#3730a3;font-weight:400;}                 /* 全社の行のエリアの分（見るだけ・0.2.2） */
+button.tag.namediff{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-family:inherit;font-size:12px;min-height:24px;padding:1px 7px;cursor:pointer;line-height:1.4;}
+button.tag.namediff[aria-expanded="true"]{background:#92400e;color:#fff;border-color:#92400e;}
+table.g td.nm .names{display:block;font-size:12px;margin-top:3px;padding:3px 5px;background:#fffbeb;border-radius:5px;}
+table.g td.nm .names>span{display:block;}
+table.g tr.split td{background:#f8fafc;}
+table.g tr.split td input.n{background:transparent;border-color:transparent;color:#334155;}
 .chip.warn{border-color:#fdba74;color:#9a3412;font-weight:700;}
 .chip.on.warn{background:#9a3412;border-color:#9a3412;color:#fff;}
 nav.side .tree a .cnt.warn{color:#9a3412;font-weight:700;}
