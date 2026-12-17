@@ -7,10 +7,10 @@
   var C = window.APP_CONFIG || {};
   var L = window.KeikakuLogin, Room = window.KeikakuRoom;
   var SESSION_KEY = 'keikaku-session-v1', GUIDE_FLAG = 'keikaku-open-guide';
-  var FRONT = '0.2.5';
+  var FRONT = '0.2.6';
   var $ = function (id) { return document.getElementById(id); };
   var el = Room.el, clear = Room.clear;
-  var state = { session: '', me: null, guideLoaded: false, mounted: false };
+  var state = { session: '', me: null, guideLoaded: false, mounted: false, guide: null };   // guide: ログインの返事で先に受け取った利用ガイド（開いている間だけ・端末に残さない）
   window.__keikakuTrips = 0;                       // 窓口の往復の数（速さの表で数える）
   try { if (/[?&]guide=1\b/.test(location.search)) sessionStorage.setItem(GUIDE_FLAG, '1'); } catch (_) { /* 覚えられない端末では開いたときだけ */ }
 
@@ -88,7 +88,11 @@
   // ---------- ログイン ----------
   function saveSession(s) { try { localStorage.setItem(SESSION_KEY, JSON.stringify(s)); } catch (_) { /* 覚えられない端末では、開いている間だけ */ } }
   function loadSession() { try { var s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); return s && typeof s.token === 'string' && s.exp > Date.now() + 60000 ? s : null; } catch (_) { return null; } }
-  function forgetSession() { state.session = ''; try { localStorage.removeItem(SESSION_KEY); } catch (_) { /* 無くてよい */ } }
+  function forgetSession() {
+    state.session = ''; state.guide = null; state.guideLoaded = false;
+    if (window.KeikakuHelp) window.KeikakuHelp.set(null);
+    try { localStorage.removeItem(SESSION_KEY); } catch (_) { /* 無くてよい */ }
+  }
   function showLogin(msg) {
     $('loginBox').hidden = false;
     $('loginErr').textContent = msg || '';
@@ -109,11 +113,19 @@
     }
     box.appendChild(el('button', { type: 'button', class: 'btn pri', id: 'googleLogin', text: 'Google でログイン（会社のアカウント）', on: { click: googleLogin } }));
   }
+  /** ログインの返事に一緒に来る物（欄の説明・利用ガイド）を受け取る。前の窓口（届かない）なら、説明は出さず、ガイドは押したときに取りに行く */
+  function takeExtras(d) {
+    if (!d) return;
+    if (d.help && window.KeikakuHelp) window.KeikakuHelp.set(d.help);
+    if (d.guide && typeof d.guide.html === 'string') { state.guide = { title: String(d.guide.title || ''), html: d.guide.html }; state.guideLoaded = false; }
+    delete d.help; delete d.guide;
+  }
   async function startSession(accessToken) {
     $('loginErr').textContent = '';
     busy(true, 'ログインしています…');
     try {
       var d = await callGAS('startSession', { accessToken: accessToken, withPlan: true });
+      takeExtras(d);
       state.session = d.session;
       saveSession({ token: d.session, exp: d.expiresAt, me: d.me });
       afterLogin(d.me, d.plan);
@@ -166,7 +178,7 @@
     if (!s) return showLogin();
     state.session = s.token;
     busy(true, '計画を読んでいます…');
-    try { var plan = await api('getPlan', {}); busy(false); afterLogin(plan.me || s.me, plan); }
+    try { var plan = await api('getPlan', { withHelp: true }); takeExtras(plan); busy(false); afterLogin(plan.me || s.me, plan); }
     catch (e) {
       busy(false);
       if (e.code === 'SESSION') return;
@@ -219,7 +231,7 @@
     walk(doc.body.firstChild, frag);
     return frag;
   }
-  var lastFocus = null, guideBusy = false, gPin = '';   // gPin: 目次で選んだ・戻ってきた節（自分で送るまで、その節を今いる所にする）
+  var lastFocus = null, guideBusy = false, guideWired = false, gPin = '';   // gPin: 目次で選んだ・戻ってきた節（自分で送るまで、その節を今いる所にする）
   function openGuide(sec, scrollTop) {
     lastFocus = document.activeElement;
     $('guideBox').hidden = false; $('guideClose').focus();
@@ -232,27 +244,16 @@
     else if (sec && document.getElementById(sec)) guideScroll(document.getElementById(sec));
   }
   async function loadGuide(sec, scrollTop) {
+    if (state.guide) { showGuide(state.guide, sec, scrollTop); return; }   // ログインの返事で受け取った物（窓口の往復 0・待ちなし）
     var body0 = $('guideBody'); clear(body0); guideBusy = true;
     var gw = MB ? MB.wait(body0, { text: '利用ガイドを読んでいます…' }) : null;
     if (!gw) body0.appendChild(el('p', { class: 'inwait' }, el('span', { class: 'spin', 'aria-hidden': 'true' }), '利用ガイドを読んでいます…'));
     try {
       var d = await api('getGuide', {});
       if (gw) gw.end();
-      var body = $('guideBody'); clear(body); body.appendChild(sanitizeGuide(d.html));
-      if (MB) { var pk = el('div', { class: 'gbee' }); body.appendChild(pk); MB.picker(pk, { label: '待つ間のハチの絵' }); }
-      body.appendChild(el('p', { class: 'ai-g', text: '生成物の作成にAIを利用しています。' }));
-      $('guideTitle').textContent = d.title || '計画実行利用ガイド';
-      var nav = $('guideNav'); clear(nav);
-      body.querySelectorAll('section').forEach(function (s, i) { var h = s.querySelector('h3'); if (!h) return; if (!s.id) s.id = 'g-' + i; nav.appendChild(el('a', { href: '#' + s.id, 'data-g': s.id, text: h.textContent, on: { click: function (e) { e.preventDefault(); guideScroll(s); } } })); });
-      body.querySelectorAll('button[data-go]').forEach(function (b) {
-        b.addEventListener('click', function () {
-          var s = b.closest('section'); var top = $('guideBody').scrollTop;
-          closeGuide(true); Room.jump(b.getAttribute('data-go'), s ? s.id : '', top);
-        });
-      });
-      body.addEventListener('scroll', function () { guideSpy(gPin || undefined); }, { passive: true });
-      ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (ev) { body.addEventListener(ev, function () { gPin = ''; }, { passive: true }); });
-      state.guideLoaded = true; guideSpy(); placeGuide(sec, scrollTop);
+      if (!state.session) return;                // 待つ間に札を捨てた（前の人の物を出さない）
+      state.guide = { title: String(d.title || ''), html: String(d.html || '') };
+      showGuide(state.guide, sec, scrollTop);
     } catch (e) {
       if (gw) gw.end();
       var body2 = $('guideBody'); clear(body2);
@@ -262,6 +263,27 @@
         body2.appendChild(el('button', { type: 'button', class: 'btn', text: 'もう一度', on: { click: function () { loadGuide(sec, scrollTop); } } }));
       }
     } finally { guideBusy = false; }
+  }
+  /** 利用ガイドを本文の欄に組み立てる（決まったタグと属性だけ残す） */
+  function showGuide(d, sec, scrollTop) {
+    var body = $('guideBody'); clear(body); body.appendChild(sanitizeGuide(d.html));
+    if (MB) { var pk = el('div', { class: 'gbee' }); body.appendChild(pk); MB.picker(pk, { label: '待つ間のハチの絵' }); }
+    body.appendChild(el('p', { class: 'ai-g', text: '生成物の作成にAIを利用しています。' }));
+    $('guideTitle').textContent = d.title || '計画実行利用ガイド';
+    var nav = $('guideNav'); clear(nav);
+    body.querySelectorAll('section').forEach(function (s, i) { var h = s.querySelector('h3'); if (!h) return; if (!s.id) s.id = 'g-' + i; nav.appendChild(el('a', { href: '#' + s.id, 'data-g': s.id, text: h.textContent, on: { click: function (e) { e.preventDefault(); guideScroll(s); } } })); });
+    body.querySelectorAll('button[data-go]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var s = b.closest('section'); var top = $('guideBody').scrollTop;
+        closeGuide(true); Room.jump(b.getAttribute('data-go'), s ? s.id : '', top);
+      });
+    });
+    if (!guideWired) {                           // 本文の欄は1つ（ログインし直して組み立て直しても、見張りは1回だけ付ける）
+      guideWired = true;
+      body.addEventListener('scroll', function () { guideSpy(gPin || undefined); }, { passive: true });
+      ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (ev) { body.addEventListener(ev, function () { gPin = ''; }, { passive: true }); });
+    }
+    state.guideLoaded = true; guideSpy(); placeGuide(sec, scrollTop);
   }
   function guideScroll(sec) { var body = $('guideBody'); gPin = sec.id; body.scrollTop = body.scrollTop + sec.getBoundingClientRect().top - body.getBoundingClientRect().top - 8; guideSpy(sec.id); }
   function guideSpy(force) {
