@@ -82,7 +82,9 @@
   function deptColor(n) { return P.DEPT_COLORS[n] || { bg: '#fff', accent: '#94a3b8' }; }
   function inDept(x) { return R.dept === '全部門' || x.dept === R.dept; }
   function writableInView() { return deptNames().filter(function (n) { return (R.dept === '全部門' || R.dept === n) && canWrite(n); }); }
+  var UD = { undo: [], redo: [], year: null };                          // 元に戻す・やり直す（段取り表・0.2.7）。年度が替わったら忘れる
   function setData(d) {
+    if (UD.year !== d.meta.year) { UD.undo.length = 0; UD.redo.length = 0; UD.year = d.meta.year; }
     R.D = d;
     R.byId = Object.create(null); d.items.forEach(function (it) { R.byId[it.id] = it; });
     R.stepById = Object.create(null); d.steps.forEach(function (s) { R.stepById[s.id] = s; });
@@ -844,11 +846,14 @@
       el('span', { class: 'chips', role: 'group', 'aria-label': '出す行' },
         el('button', { type: 'button', class: 'chip' + (R.stepFilter !== 'month' ? ' on' : ''), 'data-sf-filter': 'all', 'aria-pressed': String(R.stepFilter !== 'month'), text: '全部' }),
         el('button', { type: 'button', class: 'chip' + (R.stepFilter === 'month' ? ' on' : ''), 'data-sf-filter': 'month', 'aria-pressed': String(R.stepFilter === 'month'), text: '今月にかかる行' })),
+      w ? el('span', { class: 'udg', role: 'group', 'aria-label': '元に戻す・やり直す' },
+        el('button', { type: 'button', class: 'btn', id: 'udUndo', 'aria-keyshortcuts': 'Control+Z', text: '↶ 元に戻す' }),
+        el('button', { type: 'button', class: 'btn', id: 'udRedo', 'aria-keyshortcuts': 'Control+Y', text: '↷ やり直す' })) : null,
       el('span', { class: 'sp' }), fileButtons()));
     R.el.appendChild(el('div', { class: 'legend' },
       el('span', null, el('span', { class: 'sw prep' }), '準備の期間'), el('span', null, el('span', { class: 'sw exec' }), '実行の期間'),
       el('span', null, el('span', { class: 'sw std' }), '目安（日付を入れる前・本部の標準の月）'), el('span', { text: '太い枠＝今月' }),
-      w ? el('span', { text: '帯はつかんで動かす（端＝伸び縮み・準備と実行の境＝境だけ・1日ずつ）・日付と進み具合は選んだらすぐ保存' }) : null));
+      w ? el('span', { text: '帯はつかんで動かす（端＝伸び縮み・準備と実行の境＝境だけ・1日ずつ）・日付と進み具合は選んだらすぐ保存・Ctrl+Z で1手戻る' }) : null));
     R.stageEl = el('div', { id: 'stage' }); R.el.appendChild(R.stageEl);
     var cur = curIdx();
     var thead = el('thead'), hr = el('tr', { class: 'hd' });
@@ -857,7 +862,7 @@
     P.PERIOD.forEach(function (p, i) { hr.appendChild(el('th', { class: 'bd' + (i === P.OPS_FROM ? ' fy' : '') + (i === cur ? ' cur' : ''), title: (y + p.yOff) + '年' + p.m + '月' }, el('span', { class: 'sm', text: monthTop(i) }), p.m + '月')); });
     ['pf', 'pt', 'ef', 'et'].forEach(function (k) { hr.appendChild(th2(k[0] === 'p' ? '準備' : '実行', k[1] === 'f' ? '開始' : '終了')); });
     hr.appendChild(el('th', { text: '担当' })); hr.appendChild(el('th', { text: 'メモ' }));
-    if (w) hr.appendChild(el('th', { text: '消す' }));
+    if (w) hr.appendChild(el('th', { text: '戻す・消す', title: '標準の行は「目安に戻す」（日付を消して点線の目安へ）・足した行は「消す」' }));
     thead.appendChild(hr);
     var table = el('table', { class: 'g', id: 'tStep' }, thead); var tb = el('tbody'); table.appendChild(tb);
     R.el.appendChild(el('div', { class: 'tbl-wrap', id: 'stepWrap' }, table));
@@ -868,6 +873,7 @@
     if (!list.length) R.el.appendChild(el('p', { class: 'empty', text: R.stepFilter === 'month' ? '今月にかかる段取りはありません。「全部」で全部の行を出します。' : '当てはまる段取りがありません。' }));
     bindFileButtons();
     $$('button[data-sf-filter]', R.el).forEach(function (b) { b.addEventListener('click', function () { R.stepFilter = b.getAttribute('data-sf-filter'); render(); }); });
+    if (w) { $('#udUndo').addEventListener('click', function () { udRun('undo'); }); $('#udRedo').addEventListener('click', function () { udRun('redo'); }); udPaint(); }
     bindStepTable(tb);
     renderRows(tb, list, stepRow, function () { if (blankDepts.length && R.stepFilter !== 'month') tb.appendChild(blankStepRow(blankDepts)); });
     if (R.stage) showStage();
@@ -877,6 +883,15 @@
     var cells = tr.querySelectorAll('td.bd');
     for (var i = 0; i < cells.length; i++) { var c = 'bd' + (i === cur ? ' cur' : ''); if (cells[i].className !== c) cells[i].className = c; }
     drawBars(tr, P.stepBars(s, year()));
+    rsCell(tr, s);
+  }
+  /** 標準の行の「目安に戻す」（日付が1つでも入っていれば出す・書ける人だけ） */
+  function rsCell(tr, s) {
+    if (!s.std || !canWrite(s.dept)) return;
+    var td = tr.lastChild; if (!td || !td.classList.contains('op')) return;
+    var has = !!(s.pf || s.pt || s.ef || s.et), b = td.firstChild;
+    if (has && !b) td.appendChild(el('button', { type: 'button', class: 'rs', text: '目安に戻す', 'aria-label': s.name + ' 目安に戻す', title: '日付を消して、本部の標準の月（点線の目安）に戻します。↶ 元に戻すで日付に戻せます' }));
+    else if (!has && b) td.removeChild(b);
   }
   /** 帯の位置と幅（月の列にそろえた %・期間の外の帯は出さない） */
   function drawBars(tr, bars) {
@@ -903,6 +918,8 @@
       if (!pe.hidden && !ee.hidden && Math.abs(x - (pe.getBoundingClientRect().right + ee.getBoundingClientRect().left) / 2) <= BAND_EDGE) return { s: s, tr: tr, bars: bars, part: part, how: 'edge' };
     }
     var how = r.width >= 3 * BAND_EDGE ? (x - r.left <= BAND_EDGE ? 'l' : r.right - x <= BAND_EDGE ? 'r' : 'move') : (x < r.left ? 'l' : x > r.right ? 'r' : 'move');
+    var b = bars[part], rg = P.bandRange(year());                        // 期間の外で切れて見える端は、つかんでも伸び縮みにしない（帯ごと動かす）
+    if (b && ((how === 'l' && b.from < rg.from) || (how === 'r' && b.to > rg.to))) how = 'move';
     return { s: s, tr: tr, bars: bars, part: part, how: how };
   }
   function bandHover(e) {
@@ -966,28 +983,122 @@
     bandClear(d);
     var body = P.barDates(s, nb);
     if (!body) { bandCells(d.m.tr, s, curIdx()); return; }
-    commitBand(d.m.tr, s, body, t0);
+    commitBand(d.m.tr, s, body, t0, d.m.how === 'edge' || d.m.bars.std ? '帯' : d.m.part === 'prep' ? '準備の帯' : '実行の帯');
   }
-  /** 離した帯を、すぐ画面に入れてから送る（日付の欄も同じ値に・送りは1回・食い違いはいまの日付に戻す） */
-  function commitBand(tr, s, body, t0) {
+  /** 離した帯（と「目安に戻す」）を、すぐ画面に入れてから送る（日付の欄も同じ値に・送りは1回・食い違いはいまの日付に戻す・元に戻すに1手積む） */
+  function commitBand(tr, s, body, t0, what) {
     var prev = {}, keys = Object.keys(body.dates);
     keys.forEach(function (k) { prev[k] = s[k] || ''; s[k] = body.dates[k]; });
     syncStepRow(tr, s); renderNow();
     R.perf.bandDrop = performance.now() - t0;
     var anchor = tr.querySelector('.lane'), opId = newOpId();
+    var ue = udPush(s, what, body.before, body.dates, true);
     function revert(msg) {
+      udDrop(ue);
       keys.forEach(function (k) { if (s[k] === body.dates[k]) s[k] = prev[k]; });
       syncStepRow(tr, s); renderNow(); pop(anchor, msg || '保存できませんでした');
     }
     enqueue(function () { return R.api('saveStepDates', { id: s.id, dates: body.dates, before: body.before, opId: opId }); }).then(function (res) {
       if (res && res.ok) {
         s.ver = res.item.ver; s.at = res.item.at; if (res.item.by) s.by = res.item.by;
-        keys.forEach(function (k) { if (s[k] === body.dates[k] && res.item[k] !== body.dates[k]) s[k] = res.item[k]; });
+        keys.forEach(function (k) { if (res.item[k] !== body.dates[k]) { ue.to[k] = res.item[k]; if (s[k] === body.dates[k]) s[k] = res.item[k]; } });
         syncStepRow(tr, s); R.perf.bandSave = performance.now() - t0;
-      } else if (res && res.conflict) { Object.assign(s, res.item); syncStepRow(tr, s); renderNow(); pop(anchor, res.message || 'ほかの人が先に日付を直していました。いまの日付にしました。'); }
+      } else if (res && res.conflict) { udDrop(ue); Object.assign(s, res.item); syncStepRow(tr, s); renderNow(); pop(anchor, res.message || 'ほかの人が先に日付を直していました。いまの日付にしました。'); }
       else revert(res && res.message);
     }, function (e) { revert(e.message); });
   }
+  /** 標準の行を、日付を入れる前（点線の目安）へ戻す（日付を 4 つとも空に・1回で・元に戻すで日付へ戻せる） */
+  function resetStd(b) {
+    var tr = b.closest('tr[data-sid]'), s = tr && R.stepById[tr.dataset.sid]; if (!s || !s.std || !canWrite(s.dept)) return;
+    var body = { dates: {}, before: {} };
+    ['pf', 'pt', 'ef', 'et'].forEach(function (k) { if (s[k]) { body.dates[k] = ''; body.before[k] = s[k]; } });
+    if (!Object.keys(body.dates).length) return;
+    commitBand(tr, s, body, performance.now(), '目安に戻す');
+  }
+
+  // ---- 元に戻す・やり直す（0.2.7・段取り表）: 1手＝1つの行の欄（帯は日付 1〜4 つを1手・ほかは1欄）。開いている間だけ覚える（100手まで）。----
+  //   戻すのも「いまの値（戻す前）」を添えて送る＝ほかの人が後から直した所は、戻さずにいまの値を見せる。送りは保存の列に並ぶ（押した順に1つずつ）。
+  var UNDO_MAX = 100;
+  function udPush(s, what, from, to, dates) {
+    var x = { sid: s.id, name: s.name, what: what, from: Object.assign({}, from), to: Object.assign({}, to), dates: !!dates };
+    UD.undo.push(x); if (UD.undo.length > UNDO_MAX) UD.undo.shift();
+    UD.redo.length = 0; udPaint();
+    return x;
+  }
+  function udDrop(x) {
+    [UD.undo, UD.redo].forEach(function (st) { var i = st.indexOf(x); if (i >= 0) st.splice(i, 1); });
+    udPaint();
+  }
+  function udClear() { UD.undo.length = 0; UD.redo.length = 0; udPaint(); }
+  function udText(x) { return x.name + '「' + x.what + '」'; }
+  function udPaint() {
+    var u = document.getElementById('udUndo'), r = document.getElementById('udRedo'); if (!u || !r) return;
+    var a = UD.undo[UD.undo.length - 1], b = UD.redo[UD.redo.length - 1];
+    u.disabled = !a; r.disabled = !b;
+    u.title = a ? '元に戻す: ' + udText(a) + '（Ctrl+Z）' : '元に戻す（Ctrl+Z）: まだ戻す所はありません';
+    r.title = b ? 'やり直す: ' + udText(b) + '（Ctrl+Y）' : 'やり直す（Ctrl+Y）: 元に戻した後に使えます';
+  }
+  function stepVal(s, k) { return s[k] || (k === 'status' ? '未着手' : ''); }
+  /** 戻した欄を、行の帯と欄に出す（手を置いている欄も・押したのは今なので）・行が隠れていれば見える所へ送って光らせる */
+  function udShow(s, keys) {
+    var tr = R.el.querySelector('#tStep tr[data-sid="' + s.id + '"]'); if (!tr) return null;
+    syncStepRow(tr, s);
+    keys.forEach(function (k) { var i = tr.querySelector('[data-sf="' + k + '"]'); if (i) i.value = stepVal(s, k); });
+    if (!keys.length) return tr;
+    var w = tr.closest('.tbl-wrap'), r = tr.getBoundingClientRect(), wr = w && w.getBoundingClientRect();
+    if (wr && (r.top < wr.top + 40 || r.bottom > wr.bottom)) w.scrollTop += r.top - wr.top - wr.height / 3;
+    tr.classList.remove('udf'); void tr.offsetWidth; tr.classList.add('udf');
+    return tr;
+  }
+  function udRun(dir) {
+    if (BD) return;
+    flushAll();
+    var st = dir === 'undo' ? UD.undo : UD.redo, other = dir === 'undo' ? UD.redo : UD.undo, x = st.pop();
+    var btn = document.getElementById(dir === 'undo' ? 'udUndo' : 'udRedo');
+    if (!x) { udPaint(); return; }
+    var set = dir === 'undo' ? x.from : x.to, exp = dir === 'undo' ? x.to : x.from, keys = Object.keys(set);
+    var s = R.stepById[x.sid];
+    if (!s) { udPaint(); pop(btn, udText(x) + 'の行が見つからないので、戻せません（消されたか、年度が替わりました）。'); return; }
+    if (keys.some(function (k) { return stepVal(s, k) !== (exp[k] || (k === 'status' ? '未着手' : '')); })) { udPaint(); pop(btn, udText(x) + 'は、その後に直されているので戻せません。'); return; }
+    var t0 = performance.now();
+    keys.forEach(function (k) { s[k] = set[k]; });
+    other.push(x); udPaint();
+    udShow(s, keys); renderNow();
+    pop(btn, (dir === 'undo' ? '↶ 元に戻しました: ' : '↷ やり直しました: ') + udText(x), true);
+    R.perf.undoShow = performance.now() - t0;
+    function back(msg) {                                                 // 送れなかった: 画面を戻す前の値へ・手は元の山へ
+      keys.forEach(function (k) { if (s[k] === set[k]) s[k] = exp[k]; });
+      var i = other.indexOf(x); if (i >= 0) { other.splice(i, 1); st.push(x); }
+      udPaint(); udShow(s, keys); renderNow(); pop(btn, msg || '保存できませんでした');
+    }
+    var opId = newOpId(), call = x.dates
+      ? function () { return R.api('saveStepDates', { id: s.id, dates: set, before: exp, opId: opId }); }
+      : function () { return R.api('saveStep', { id: s.id, field: keys[0], value: set[keys[0]], before: exp[keys[0]], opId: opId }); };
+    enqueue(call).then(function (res) {
+      if (res && res.ok) {
+        s.ver = res.item.ver; s.at = res.item.at; if (res.item.by) s.by = res.item.by;
+        keys.forEach(function (k) { if (s[k] === set[k] && res.item[k] !== set[k]) s[k] = res.item[k]; });
+        udShow(s, []); R.perf.undoSave = performance.now() - t0;
+      } else if (res && res.conflict) {
+        udDrop(x); Object.assign(s, res.item); udShow(s, keys); renderNow();
+        pop(btn, 'ほかの人が後から直していたので、' + udText(x) + 'は戻しませんでした。いまの値にしました。');
+      } else back(res && res.message);
+    }, function (e) {
+      if (e && e.code === 'GONE') { udDrop(x); keys.forEach(function (k) { if (s[k] === set[k]) s[k] = exp[k]; }); udShow(s, keys); renderNow(); pop(btn, e.message); return; }
+      back(e && e.message);
+    });
+  }
+  /** Ctrl+Z（Mac は ⌘Z）＝元に戻す・Ctrl+Y／Ctrl+Shift+Z＝やり直す。字を打っている途中の欄では、その欄の字の取り消し（ふつうの動き）のまま */
+  document.addEventListener('keydown', function (e) {
+    if (!R || !R.D || R.view !== 'steps' || !me().canWrite || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    var k = String(e.key || '').toLowerCase(), z = k === 'z' || e.code === 'KeyZ', yk = k === 'y' || e.code === 'KeyY';
+    if (!z && !yk) return;
+    var g = document.getElementById('guideBox'); if (g && !g.hidden) return;
+    var a = document.activeElement;
+    if (a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && a.type !== 'date' && a.type !== 'checkbox' && a.type !== 'file' && (!a.dataset.sf || a.value !== a._o)))) return;
+    e.preventDefault();
+    udRun(z && !e.shiftKey ? 'undo' : 'redo');
+  });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && BD && BD.on) { e.preventDefault(); bandCancel(); } });
   window.addEventListener('blur', function () { if (BD) bandCancel(); });
   /** 段取りの行の形を1回だけ作る（行ごとに写して値を入れる・描く速さ） */
@@ -1001,7 +1112,7 @@
     ['pf', 'pt', 'ef', 'et'].forEach(function (k) { tr.appendChild(el('td', null, el('input', { type: 'date', class: 'd', 'data-sf': k, min: (y - 1) + '-07-01', max: (y + 1) + '-06-30' }))); });
     tr.appendChild(el('td', { class: 'own l' }, el('input', { class: 't', 'data-sf': 'owner', autocomplete: 'off', maxlength: String(P.STEP_TEXT_MAX.owner) })));
     tr.appendChild(el('td', { class: 'memo l' }, el('input', { class: 't', 'data-sf': 'memo', autocomplete: 'off', maxlength: String(P.STEP_TEXT_MAX.memo) })));
-    if (me().canWrite) tr.appendChild(el('td', { class: 'l' }));
+    if (me().canWrite) tr.appendChild(el('td', { class: 'op l' }));
     return tr;
   }
   function stepRow(s) {
@@ -1049,7 +1160,7 @@
       if (e.key === 'Enter') { e.preventDefault(); if (t.dataset.b) { tryAddStep(true); return; } if (!t.readOnly) flushStep(t); moveDown(t, e.shiftKey ? -1 : 1); }
       else if (e.key === 'Escape' && t.dataset.sf && t._o !== undefined) { clearTimeout(t._t); R.timers.delete(t); t.value = t._o; }
     });
-    tb.addEventListener('click', function (e) { var b = e.target.closest('button.rm'); if (b) removeClick(b, 'step'); });
+    tb.addEventListener('click', function (e) { var b = e.target.closest('button.rm'); if (b) { removeClick(b, 'step'); return; } var r = e.target.closest('button.rs'); if (r) resetStd(r); });
     tb.addEventListener('pointerdown', bandDown);
     tb.addEventListener('pointermove', bandMove);
     tb.addEventListener('pointerup', bandUp);
@@ -1075,8 +1186,10 @@
     if (document.activeElement !== inp && inp.tagName !== 'SELECT') inp.value = v;
     if (f === 'status') { inp.className = 'st' + Math.max(0, P.STEP_STATUS.indexOf(v)); renderNow(); }
     if (PAIR[f]) bandCells(tr, s, curIdx());
-    var opId = newOpId();
+    var opId = newOpId(), kv = function (x) { var o = {}; o[f] = x; return o; };
+    var ue = udPush(s, P.STEP_FIELDS[f], kv(before), kv(v), !!PAIR[f]);
     function revert(msg) {
+      udDrop(ue);
       if (s[f] === v) s[f] = before;
       if (inp._o === v) { inp._o = prev; if (document.activeElement !== inp || inp.tagName === 'SELECT') inp.value = prev; }
       if (f === 'status') { inp.className = 'st' + Math.max(0, P.STEP_STATUS.indexOf(inp.value)); renderNow(); }
@@ -1086,8 +1199,9 @@
     enqueue(function () { return R.api('saveStep', { id: s.id, field: f, value: v, before: before, opId: opId }); }).then(function (res) {
       if (res && res.ok) {
         s.ver = res.item.ver; s.at = res.item.at; if (res.item.by) s.by = res.item.by;
+        if (res.item[f] !== v) ue.to[f] = res.item[f];
         if (s[f] === v && res.item[f] !== v) { s[f] = res.item[f]; if (inp._o === v) { inp._o = res.item[f]; if (document.activeElement !== inp) inp.value = res.item[f]; } }
-      } else if (res && res.conflict) { Object.assign(s, res.item); syncStepRow(tr, s); renderNow(); pop(inp, res.message || 'ほかの人が先に直していました。いまの値にしました。'); }
+      } else if (res && res.conflict) { udDrop(ue); Object.assign(s, res.item); syncStepRow(tr, s); renderNow(); pop(inp, res.message || 'ほかの人が先に直していました。いまの値にしました。'); }
       else revert((res && res.message) || '保存できませんでした');
     }, function (e) { revert(e.message || '保存できませんでした'); });
   }
@@ -1407,7 +1521,7 @@
     window.addEventListener('beforeunload', function (e) { if (unsaved()) { flushAll(); e.preventDefault(); e.returnValue = ''; } });
   }
   function mount(o) {
-    if (R) { setData(o.data); render(); return api; }
+    if (R) { udClear(); setData(o.data); render(); return api; }      // ログインし直した（人が替わったかもしれない）＝元に戻すは忘れる
     R = { api: o.api, els: o.els, el: o.els.room, hooks: o.hooks || {}, now: o.now || new Date(), D: null, view: 'plan', dept: '全部門', area: '全部', only: 'all', q: '', keys: Object.create(null), stepFilter: 'all', stage: null, token: 0, timers: new Set(), perf: {}, renderDone: false };
     setData(o.data);
     var hv = (location.hash || '').slice(1);
@@ -1424,6 +1538,7 @@
   var api = {
     mount: mount, jump: jump, flush: flushAll, unsaved: unsaved,
     state: function () { return R; }, pending: function () { return pending; },
+    undoState: function () { return { undo: UD.undo.length, redo: UD.redo.length }; },
     el: el, clear: clear
   };
   root.KeikakuRoom = api;
