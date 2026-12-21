@@ -128,6 +128,12 @@ tr.blank select{border-style:dashed;}
 tr.blank td.msg{color:var(--muted);font-size:13px;text-align:left;white-space:normal;}
 .rm{border:1px solid #e2e8f0;background:#fff;color:#64748b;border-radius:6px;font-size:12.5px;padding:2px 8px;cursor:pointer;min-height:26px;}
 .rm.armed{border-color:var(--bad);color:#fff;background:var(--bad);font-weight:700;}
+.rs{border:1px solid #bfdbfe;background:#fff;color:#1d4ed8;border-radius:6px;font-size:12.5px;padding:2px 8px;cursor:pointer;min-height:26px;white-space:nowrap;}
+.rs:hover,.rm:hover{background:var(--bg-muted);}
+/* 元に戻す・やり直す（段取り表・0.2.7）: 2つで1つのまとまり・戻した行は少しだけ光る */
+.udg{display:inline-flex;gap:6px;margin-left:6px;}
+tr.udf>td{animation:udf 1.6s ease-out 1;}
+@keyframes udf{0%,35%{background-color:#fef3c7;}100%{background-color:inherit;}}
 .empty{margin:10px 4px;color:var(--muted);font-size:14px;}
 
 /* 段取りの帯（15か月） */

@@ -186,6 +186,7 @@
   /**
    * 帯を動かした後の帯。part＝'prep'|'exec'、how＝'move'（つかんだ所 grab〈位置〉のまま動かす）|'l'|'r'（端）|'edge'（準備と実行の境だけ）。
    * x＝帯の上の位置（月の幅 w）。期間の外へは出さない・開始は終了より後にしない・長さは動かしても同じ。
+   * 日付の欄で期間の外（1月より前・翌3月より後）に入れた帯は、つかんでも端へ飛ばない（動かした日数だけずらす・0.2.7）。
    */
   function dragBars(b0, part, how, x, grab, year, w) {
     var rg = bandRange(year), lo = dayNo(rg.from), hi = dayNo(rg.to);
@@ -200,8 +201,9 @@
     var b = out[part]; if (!b) return out;
     var f = dayNo(b.from), t = dayNo(b.to);
     if (how === 'move') {
-      var len = t - f, nf = dayNo(dateOfX(x - grab, year, w));
-      nf = Math.max(lo, Math.min(Math.max(lo, hi - len), nf));
+      var len = t - f, nf = f + dayNo(dateOfX(x - grab, year, w)) - Math.max(f, lo);
+      var mn = Math.min(lo, f), mx = Math.max(lo, hi - len, Math.min(f, hi));
+      nf = Math.max(mn, Math.min(mx, nf));
       b.from = dateOfNo(nf); b.to = dateOfNo(nf + len);
     } else if (how === 'l') b.from = dateOfNo(Math.min(t, dayNo(dateOfX(x, year, w))));
     else if (how === 'r') b.to = dateOfNo(Math.max(f, dayNo(dateOfX(x, year, w))));
