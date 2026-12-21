@@ -1511,7 +1511,7 @@
       var a = e.target.closest('a'); if (!a) return; e.preventDefault();
       if (a.getAttribute('aria-disabled') === 'true') return;
       if (a.dataset.view) go(a.dataset.view);
-      else if (a.dataset.dept) { flushAll(); R.dept = a.dataset.dept; if (R.view === 'admin') go('plan'); else render(); }
+      else if (a.dataset.dept) { flushAll(); R.dept = a.dataset.dept; if (root.KeikakuCand) root.KeikakuCand.sideDept(); if (R.view === 'admin') go('plan'); else render(); }
       if (R.hooks.onNavigate) R.hooks.onNavigate();
     });
     E.now.addEventListener('click', function (e) { if (e.target.closest('#nowChk')) { flushAll(); R.only = 'check'; if (R.view === 'plan') render(); else go('plan'); return; } if (e.target.closest('#nowGo')) { R.stepFilter = 'month'; if (R.view === 'steps') render(); else go('steps'); } });

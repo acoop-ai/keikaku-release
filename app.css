@@ -293,6 +293,8 @@ details.pairs button.keep.arm{background:#b91c1c;border-color:#b91c1c;color:#fff
 #tCand td.nm{min-width:230px;max-width:300px;white-space:normal;line-height:1.3;}
 #tCand td.nm .sub{display:block;font-size:12px;color:var(--muted);}
 #tCand tr.inplan td{background:#f8fafc;color:#475569;}
+#tCandAll{min-width:0;}#tCandAll tbody tr{cursor:pointer;} #tCandAll tbody tr:hover>td{background:var(--bg-muted);} #tCandAll tr.none td{color:var(--muted);}
+#tCandAll button.dgo{border:1px solid #cbd5e1;background:#fff;border-radius:6px;font-size:14px;font-weight:700;padding:4px 10px;cursor:pointer;min-height:32px;min-width:8em;text-align:left;color:#1e293b;}
 #tCand td.in{color:var(--good);font-weight:700;}
 /* エリアで中身が違う品の組（0.2.5）: 組の行・すぐ下の見比べと選び（推奨が先・違う所に印・押すと計画の行が替わる） */
 .tag.pairtag,button.tag.namediff.pairtag{background:#ffedd5;color:#9a3412;border:1px solid #fdba74;}

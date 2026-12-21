@@ -20,11 +20,11 @@
 
   // ---------------- データ ----------------
   function depts() { return C.deptNames().filter(function (d) { return C.meta().cand && C.meta().cand[d]; }); }
+  /** 見る部門。サイドの部門はその部門（候補が無くても、ほかの部門を出さない）。全部門は、部門の一覧の中で押した部門・押す前は ''＝部門の一覧（0.2.8） */
   function curDept() {
-    var list = depts(), d = C.dept();
-    if (d !== '全部門' && list.indexOf(d) >= 0) return d;
-    if (S.dept && list.indexOf(S.dept) >= 0) return S.dept;
-    return list[0] || '';
+    var d = C.dept();
+    if (d !== '全部門') return d;
+    return S.dept && C.deptNames().indexOf(S.dept) >= 0 ? S.dept : '';
   }
   function load(dept, force) {
     if (!force && S.data[dept]) return Promise.resolve(S.data[dept]);
@@ -136,20 +136,26 @@
     var tok = C.token();
     var list = depts();
     host.appendChild(el('div', { class: 'tools' }, el('h2', { text: '1. 候補（POS の上位単品）' }), el('span', { class: 'hint', id: 'candHint', text: '' }), el('span', { class: 'sp' }),
-      list.length ? el('button', { type: 'button', class: 'btn', id: 'candReload', text: '読み直す', on: { click: function () { var d = curDept(); if (d) { S.keys = Object.create(null); load(d, true).then(function () { C.rerender(); }, function (e) { C.pop($('#candReload'), e.message); }); } } } }) : null));
+      list.length ? el('button', { type: 'button', class: 'btn', id: 'candReload', text: '読み直す', on: { click: reloadNow } }) : null));
     if (!list.length) {
       var eb = el('div', { class: 'candempty' }); host.appendChild(eb);
       emptyCard(eb, 'まだ候補が入っていません', emptyText(C.me().admin ? '' : '計画は「2. 計画を書く」で手でも書けます。'));
       C.done(); return;
     }
-    var dept = curDept(); S.dept = dept;
-    if (C.dept() === '全部門' && list.length > 1) {
-      host.appendChild(el('div', { class: 'chips', role: 'group', 'aria-label': '候補の部門' }, el('span', { class: 'hint', text: '部門' }), list.map(function (d) {
-        return el('button', { type: 'button', class: 'chip' + (d === dept ? ' on' : ''), 'aria-pressed': String(d === dept), text: d, on: { click: function () { S.dept = d; C.rerender(); } } });
+    var dept = curDept();
+    if (C.dept() === '全部門') {
+      host.appendChild(el('div', { class: 'chips', role: 'group', 'aria-label': '候補の部門' }, el('span', { class: 'hint', text: '部門' }), ['全部門'].concat(list).map(function (d) {
+        var on = d === (dept || '全部門');
+        return el('button', { type: 'button', class: 'chip' + (on ? ' on' : ''), 'aria-pressed': String(on), 'data-cdept': d, text: d, on: { click: function () { S.dept = d === '全部門' ? '' : d; C.rerender(); } } });
       })));
     }
     host.appendChild(el('p', { class: 'caution', text: '前年に売れた順です。よく売れた＝続ける、ではありません（特売・数量限定の品も入ります）。続けるかはバイヤーが決めます。' }));
     var body = el('div', { id: 'candBody' }); host.appendChild(body);
+    if (!dept) { drawAll(body); C.done(); return; }                 // 全部門＝部門の一覧（読み込みなし）
+    if (list.indexOf(dept) < 0) {                                   // この部門は候補がまだ（ほかの部門の候補を出さない）
+      var hint0 = $('#candHint'); if (hint0) hint0.textContent = dept;
+      emptyCard(body, 'この部門の候補はまだ入っていません', emptyText()); C.done(); return;
+    }
     (function go() {
       var w = C.waitIn(body, '候補を読んでいます…', true);
       load(dept).then(function (d) {
@@ -170,16 +176,45 @@
     if (root.Mitsubachi) { root.Mitsubachi.empty(host, { title: title, text: text, actionLabel: label, onAction: function () { C.jump(to); } }); return; }
     host.appendChild(el('div', { class: 'stage' }, el('h3', { text: title }), el('p', { class: 'note', text: text }), el('button', { type: 'button', class: 'btn pri', text: label, on: { click: function () { C.jump(to); } } })));
   }
+  /** 読み直す: 部門の候補はその部門を、部門の一覧は候補の数・取り込んだ日を（開くときに読み直す） */
+  function reloadNow() {
+    var d = curDept(), b = $('#candReload');
+    S.keys = Object.create(null);
+    var p = d && depts().indexOf(d) >= 0 ? load(d, true) : (S.data = Object.create(null), C.reload());
+    p.then(function () { C.rerender(); }, function (e) { C.pop(b, e.message); });
+  }
+  /** 全部門＝部門の一覧（部門ごとに1行・押すとその部門の候補・0.2.8）。候補の順位は部門の中の順なので、部門をまたいで1つに並べない。読み込みなし（数は計画と一緒に来ている） */
+  function drawAll(body) {
+    var m = C.meta().cand || {}, a = auto(), names = C.deptNames();
+    var hint = $('#candHint'); if (hint) hint.textContent = '全部門・' + names.length + ' 部門' + (a.on && a.next ? '・次に入るのは ' + md(a.next) : '');
+    var tb = el('tbody');
+    names.forEach(function (n) {
+      var x = m[n], col = P.DEPT_COLORS[n];
+      var inP = C.items().filter(function (it) { return it.dept === n && it.src; }).length;
+      function open() { S.dept = n; C.rerender(); }
+      var td0 = el('td', { class: 'stick l' }, el('button', { type: 'button', class: 'dgo', 'data-dept': n, text: n, on: { click: function (e) { e.stopPropagation(); open(); } } }));
+      if (col) td0.style.borderLeft = '5px solid ' + col.accent;
+      tb.appendChild(el('tr', { class: x ? 'has' : 'none', on: { click: open } }, td0,
+        el('td', { class: 'num', text: x ? fmt(x.count) + ' 品' : 'まだ' }),
+        el('td', { class: 'num', text: x ? fmt(inP) + ' 品' : '' }),
+        el('td', { class: 'l', text: x ? x.base : '' }),
+        el('td', { class: 'l', text: x && x.at ? md(x.at) : '' })));
+    });
+    body.appendChild(el('p', { class: 'hint', text: '部門を押すと、その部門の候補が開きます。' }));
+    body.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tCandAll' }, el('thead', null, el('tr', null,
+      el('th', { class: 'stick l', text: '部門' }), el('th', { text: '候補' }), el('th', { text: '計画に入った', title: '候補から計画に足した品' }), el('th', { class: 'l', text: '前年' }), el('th', { class: 'l', text: '取り込んだ日' }))), tb)));
+  }
   function draw(body, d) {
     C.clear(body);
     if (!d.meta) { emptyCard(body, 'この部門の候補はまだ入っていません', emptyText()); return; }
     var sm = summary(d);
     var nCheck = d.items.filter(check).length;
     var a = auto();
-    var hint = $('#candHint'); if (hint) hint.textContent = d.dept + '・前年 ' + d.meta.base + '・' + d.items.length + ' 品' + (a.on && a.next ? '・次に入るのは ' + md(a.next) : '');
+    var nItem = d.items.filter(function (c) { return !c.pair; }).length;   // 品の数は全社の合算の行（組）を数えない＝部門の一覧の「候補」と同じ数（0.2.8）
+    var hint = $('#candHint'); if (hint) hint.textContent = d.dept + '・前年 ' + d.meta.base + '・' + nItem + ' 品' + (a.on && a.next ? '・次に入るのは ' + md(a.next) : '');
     var os = storesByArea(d, sm.open);
     var nOpen = Object.keys(os).reduce(function (s, a) { return s + Object.keys(os[a]).length; }, 0);
-    var counts = { list: d.items.length + ' 品', mis: nOpen + ' 店', fix: sm.fix.length + ' 件' };
+    var counts = { list: nItem + ' 品', mis: nOpen + ' 店', fix: sm.fix.length + ' 件' };
     if (S.sub === 'link') S.sub = 'list';
     body.appendChild(el('div', { class: 'tabs', role: 'tablist', 'aria-label': '候補の見方' }, SUBS.map(function (x) {
       var on = S.sub === x[0];
@@ -628,5 +663,7 @@
   }
   function go(sub) { if (sub) S.sub = sub; }
   function forget() { S.data = Object.create(null); S.keys = Object.create(null); S.pairOf = Object.create(null); }
-  root.KeikakuCand = { render: render, adminCard: adminCard, go: go, forget: forget, _S: S };
+  /** サイドで部門を押した: 全部門は部門の一覧から（前に押した部門を出したままにしない・0.2.8） */
+  function sideDept() { S.dept = ''; }
+  root.KeikakuCand = { render: render, adminCard: adminCard, go: go, forget: forget, sideDept: sideDept, _S: S };
 })(typeof self !== 'undefined' ? self : this);

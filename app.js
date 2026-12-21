@@ -7,7 +7,7 @@
   var C = window.APP_CONFIG || {};
   var L = window.KeikakuLogin, Room = window.KeikakuRoom;
   var SESSION_KEY = 'keikaku-session-v1', GUIDE_FLAG = 'keikaku-open-guide';
-  var FRONT = '0.2.7';
+  var FRONT = '0.2.8';
   var $ = function (id) { return document.getElementById(id); };
   var el = Room.el, clear = Room.clear;
   var state = { session: '', me: null, guideLoaded: false, mounted: false, guide: null };   // guide: ログインの返事で先に受け取った利用ガイド（開いている間だけ・端末に残さない）
