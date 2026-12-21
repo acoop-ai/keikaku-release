@@ -279,7 +279,7 @@
       tb.appendChild(el('tr', { 'data-key': c.key, class: ((inP ? 'inplan' : '') + (c.pair ? ' pairrow' : '')).trim() || null },
         nm, el('td', { class: 'num', text: String(c.rank) }),
         el('td', { class: 'l' }, c.kind === 'JAN' ? '全社' : c.area, c.part ? el('span', { class: 'tag split', 'data-help': 'split', text: c.part + 'の分' }) : null),
-        el('td', { class: 'l code' }, c.kind === 'JAN' ? c.code : codeOf(d, c), c.kind === '店内' && !d.code[c.key] ? el('span', { class: 'tag', text: '見立て' }) : null),
+        el('td', { class: 'l code' }, c.kind === 'JAN' ? c.code : codeOf(d, c), c.kind === '店内' && c.codeGuess && !d.code[c.key] ? el('span', { class: 'tag', text: '見立て' }) : null),
         el('td', { class: 'l' }, cls[c.cat] ? c.cat + ' ' + cls[c.cat] : c.cat, c.sure ? null : el('span', { class: 'badge chk', text: '分かれる' })),
         el('td', { class: 'num', text: fmt(c.price) }), el('td', { class: 'num', text: fmt(P.sum(c.ly, P.OPS_FROM, P.NM)) }), el('td', { class: 'num', text: P.kyen(c.amt) }),
         sz ? costCell(c) : null, el('td', { class: 'num', text: String(c.stores) }), el('td', { class: 'l in', text: planText(c) })));
@@ -387,7 +387,7 @@
       box.appendChild(el('div', { class: 'who' }, el('b', { text: a + '　ずれている店 ' + nos.length + ' 店：' }), nos.map(function (no) { return storeName(d, no) + '（' + m[no] + '）'; }).join('・')));
     });
     if (!any) box.appendChild(el('div', { text: 'まだ選んでいない「ずれている店」はありません。' }));
-    box.appendChild(el('div', { class: 'why', text: 'インストアの番号は店で登録するため、同じ品でも店で違うことがあります。エリアの中では1つの番号にそろえます（エリアをまたぐと、同じ番号でも別の品になりうるため）。' }));
+    box.appendChild(el('div', { class: 'why', text: 'もしかして、直す必要があるかもしれない店です。候補の数は、番号も名前も同じ物だけを1品として数えています。' }));
   }
   function drawMis(pane, d, sm, os) {
     var head = el('div', { class: 'alert', id: 'misHead', role: 'status' }); misHead(head, d, os); pane.appendChild(head);
