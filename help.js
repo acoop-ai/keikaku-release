@@ -1,4 +1,4 @@
-// 見出し・入れる欄の「ここに何を書くか」（ホバーと、キーで欄に入ったとき）。KeikakuHelp.init({ extra })・KeikakuHelp.set(ログインの返事の help)
+// 見出し・入れる欄の「ここに何を書くか」（押したとき・欄に入ったとき。手を乗せただけでは出さない＝0.3.0・PO 12/23）。KeikakuHelp.init({ extra })・KeikakuHelp.set(ログインの返事の help)
 //   吹き出しは画面に1つだけ（pointer-events:none・押しの邪魔をしない）。打っている間は何もしない（打つ速さに触れない）。
 //   中身: 何か・例・だれが入れるか（自動か手か・どこから）。字は textContent で入れる。
 //   中身は窓口から（届く前・届かなかったときは、説明を出さないだけ）。
@@ -6,7 +6,7 @@
   'use strict';
   // 鍵 → [何か, 例, 入れ方]。字は公開の画面に置かず、ログインの返事で窓口から受け取る（KeikakuHelp.set・原本 guide/help.json）
   var HELP = Object.create(null);
-  var tip = null, timer = 0, cur = null, desc = null, extra = null;   // desc: キーで入った欄（読み上げに説明を足す）
+  var tip = null, cur = null, desc = null, extra = null;   // desc: キーで入った欄（読み上げに説明を足す）
   function make() {
     tip = document.createElement('div');
     tip.id = 'helpTip'; tip.className = 'helptip'; tip.setAttribute('role', 'tooltip'); tip.hidden = true;
@@ -38,7 +38,6 @@
     if (focused && !focused.hasAttribute('aria-describedby')) { focused.setAttribute('aria-describedby', 'helpTip'); desc = focused; }
   }
   function hide() {
-    clearTimeout(timer); timer = 0;
     undesc(); cur = null; if (tip) tip.hidden = true;
   }
   function set(h) {
@@ -56,20 +55,16 @@
   function init(o) {
     o = o || {}; extra = o.extra || null;
     if (!tip) make();
-    document.addEventListener('mouseover', function (e) {
-      var hit = keyOf(e.target);
-      if (!hit) { clearTimeout(timer); if (cur && !(document.activeElement && cur.contains(document.activeElement))) hide(); return; }
-      if (hit.el === cur) return;
-      clearTimeout(timer);
-      timer = setTimeout(function () { show(hit, null); }, 350);
-    }, { passive: true });
-    document.addEventListener('focusin', function (e) { var hit = keyOf(e.target); clearTimeout(timer); if (hit) show(hit, e.target); else hide(); });
+    document.addEventListener('focusin', function (e) {
+      var hit = keyOf(e.target); if (hit && e.target.matches('button,a') && !e.target.matches(':focus-visible')) hit = null;      // 釦をマウスで押したときは、釦の働きだけ
+      if (hit) show(hit, e.target); else hide();
+    });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && cur) hide(); });
-    // 指で押す画面（スマホ・タブレット）は手を置けない: 見出しなど押しても何も起きない所を押すと出す・もう一度で消す
+    // 見出しなど、押しても何も起きない所を押すと出す・もう一度押す／外を押すと消す
     document.addEventListener('click', function (e) {
-      var hit = keyOf(e.target); if (!hit) return;
+      var hit = keyOf(e.target); if (!hit) { if (cur && !(document.activeElement && cur.contains(document.activeElement))) hide(); return; }
       if (e.target.closest('input,select,textarea,button,a,label')) return;
-      clearTimeout(timer); if (cur === hit.el && tip && !tip.hidden) hide(); else show(hit, null);
+      if (cur === hit.el && tip && !tip.hidden) hide(); else show(hit, null);
     });
     window.addEventListener('scroll', function () { if (cur && !(document.activeElement && cur.contains(document.activeElement))) hide(); }, { passive: true, capture: true });
   }

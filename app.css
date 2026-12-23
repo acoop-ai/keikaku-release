@@ -340,7 +340,62 @@ table.mt td.when{font-size:12.5px;color:var(--muted);}
 #tUp td .sub,#tCand td .sub{display:block;font-size:12px;}
 .card h4{margin:10px 0 4px;font-size:14.5px;}
 
+/* 店への割り振り（0.3.0）: 左に品（店）の一覧・右に店×月（品×月）の表。店とエリアは正の表の順（窓口が並べて返す） */
+.al-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:0 0 8px;}
+.al-bar .tabs{margin:0;border-bottom:0;}
+.al-bar .tab{border:1px solid var(--border);border-radius:8px;margin:0;padding:6px 13px;background:#fff;min-height:36px;}
+.al-bar .tab.on{background:#e8f1fb;border:1px solid #8db8e2;}
+.al-bar .chips{align-items:center;}
+.al-key{font-size:13px;color:#334155;display:inline-flex;align-items:center;gap:5px;}
+#alBody>.hint{margin:0 0 6px;}
+.al{display:grid;grid-template-columns:206px minmax(0,1fr);gap:10px;align-items:start;}
+.al-list{position:relative;max-height:max(300px,calc(100vh - var(--altop,210px) - 46px));overflow:auto;background:#fff;border:1px solid var(--border);border-radius:10px;padding:4px;}
+.al-it{display:block;width:100%;text-align:left;border:1px solid transparent;border-radius:8px;background:transparent;padding:6px 8px;cursor:pointer;color:#1e293b;font-size:14px;line-height:1.3;}
+.al-it b{display:block;font-weight:600;}
+.al-it .sub{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px;font-size:12px;color:var(--muted);margin-top:2px;font-variant-numeric:tabular-nums;}
+.al-it .sub .tag{margin-left:0;}
+.al-it .tags{display:inline-flex;flex-wrap:wrap;gap:2px 4px;}
+.al-it:hover{background:var(--bg-muted);}
+.al-it.on{background:#e8f1fb;border-color:#8db8e2;} .al-it.on b{font-weight:700;color:#0b3d75;}
+.al-it:focus-visible{outline:2px solid #93c5fd;}
+.al-it.st{display:flex;align-items:center;gap:6px;min-height:34px;}
+.al-ar{position:sticky;top:-4px;background:#f8fafc;font-size:12.5px;font-weight:700;color:#334155;padding:6px 8px 4px;border-bottom:1px solid var(--border);z-index:1;}
+.al-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:0 0 8px;}
+.al-head .nmb{min-width:180px;border-left:5px solid #94a3b8;padding-left:9px;} .al-head .nm{font-size:16px;display:block;line-height:1.3;}
+.al-head .sub{font-size:12px;color:var(--muted);} .al-head .sub .tag{margin:0 5px 0 0;}
+.al-head .tl{font-size:13px;color:#334155;white-space:nowrap;} .al-head .tl b{font-size:16px;font-variant-numeric:tabular-nums;margin-right:2px;}
+.al-head .sp{width:10px;}
+.al-wrap{max-height:max(240px,calc(100vh - var(--altop,210px) - 112px));min-height:0;}
+.al-depts{display:flex;align-items:center;margin:0 0 8px;}
+.al-t td.stick,.al-t th.stick{min-width:100px;}
+.al-t td.nm{min-width:170px;max-width:210px;}
+.al-t td.c,.al-t tr.tot th.c{padding:2px 1px;}
+.al-t input.n{width:56px;height:28px;font-size:13.5px;padding:2px 4px;border:1px solid #cbd5e1;border-radius:5px;text-align:right;font-variant-numeric:tabular-nums;background:#fff;color:var(--fg);}
+.al-t tbody input.n{border-color:#e2e8f0;}
+.al-t input.n.big{width:64px;} .al-t input.n.xl{width:84px;}
+.al-t input.n:focus{outline:2px solid #93c5fd;border-color:#3b82f6;}
+.al-t tr.tot input.n{font-weight:700;}
+.al-t .v{display:inline-block;min-width:44px;padding:4px 4px;}
+.al-t .ref{color:var(--muted);}
+.al-t tr.area td{background:#f1f5f9;font-weight:700;color:#334155;} .al-t tr.area td.ref{font-weight:400;color:#475569;}
+.hand{display:inline-block;border:1px solid #eab308;background:#fef08a;color:#713f12;border-radius:5px;font-size:11.5px;font-weight:700;line-height:1.5;padding:0 4px;}
+button.hand{cursor:pointer;width:18px;height:28px;padding:0;margin-right:1px;vertical-align:top;}
+button.hand:hover,.pw-on button.hand{background:#facc15;}
+.al-t td.fx{background:#fefce8;} .al-t td.fx input.n{width:37px;padding:2px 2px;border-color:#eab308;} .al-t td.fx input.n.mid{width:46px;} .al-t td.fx input.n.big{width:60px;} .al-t td.fx input.n.xl{width:78px;}
+.tag.wf{background:#fff7ed;color:#9a3412;border:1px solid #fdba74;}
+.tag.mine{background:#e8f1fb;color:#0b3d75;}
+button.tag.tostore{background:#fff;color:#1d4ed8;border:1px solid #bfdbfe;font-family:inherit;font-size:12px;min-height:24px;padding:1px 7px;cursor:pointer;line-height:1.4;}
+button.tag.tostore:hover{background:#eff6ff;} button.tag.tostore.fx{background:#fef9c3;border-color:#eab308;color:#713f12;}
+.ask{border:0;border-bottom:1px dashed #64748b;background:transparent;color:#334155;font-size:13px;padding:4px 1px;cursor:pointer;}
+.ask:hover,.ask[aria-expanded="true"]{color:var(--accent);border-color:var(--accent);} .ask.warn{color:#9a3412;border-color:#fb923c;font-weight:700;}
+#tAllocAll{min-width:0;} #tAllocAll tbody tr{cursor:pointer;} #tAllocAll tbody tr:hover>td{background:var(--bg-muted);} #tAllocAll tr.none td{color:var(--muted);}
+#tAllocAll button.dgo{border:1px solid #cbd5e1;background:#fff;border-radius:6px;font-size:14px;font-weight:700;padding:4px 10px;cursor:pointer;min-height:32px;min-width:8em;text-align:left;color:#1e293b;}
+/* 押したときだけ出る小窓（部品＝_共通/小窓 の写し）の中身 */
+.pw-b p{margin:0 0 6px;} .pw-b p:last-child{margin-bottom:0;} .pw-b p b{font-variant-numeric:tabular-nums;}
+.pw-b .acts{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:8px;}
+
 @media (max-width: 900px){
+  .al{grid-template-columns:minmax(0,1fr);} .al-list{max-height:190px;} .al-wrap{max-height:calc(100vh - 150px);} .al-t td.stick,.al-t th.stick{min-width:88px;}
   #tCand .pbox{max-width:calc(100vw - 56px);}
   :root{--top:96px;}
   .shell{grid-template-columns:1fr;}
