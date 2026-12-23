@@ -388,16 +388,15 @@
     if (scan.names.some(function (n) { return /vbaProject|\.bin$|activeX|embeddings\/|externalLink/i.test(n); })) return 'マクロ・埋め込み・ほかのブックへのつながりの入った Excel は受け取りません。画面で落とした Excel に書き写してください。';
     return null;
   }
-  /** 開いた本から、計画と段取りの表を引く（シートの名前で引く。計画が無ければ1枚目）→ { plan, steps（無ければ null） } */
-  function gridsOf(X, book) {
-    function gridByName(name) {
-      if (book.sheetName === name) return X.gridOf(book);
-      var s = book.sheets.filter(function (x) { return x.name === name; })[0];
-      if (!s || !book.files.has(s.path)) return null;
-      return X.gridOf(Object.assign({}, book, { sheet: new X.SheetModel(new TextDecoder('utf-8').decode(book.files.get(s.path))) }));
-    }
-    return { plan: gridByName('計画') || X.gridOf(book), steps: gridByName(STEP_SHEET) };
+  /** 開いた本から、名前のシートの表を引く（無ければ null） */
+  function sheetGrid(X, book, name) {
+    if (book.sheetName === name) return X.gridOf(book);
+    var s = book.sheets.filter(function (x) { return x.name === name; })[0];
+    if (!s || !book.files.has(s.path)) return null;
+    return X.gridOf(Object.assign({}, book, { sheet: new X.SheetModel(new TextDecoder('utf-8').decode(book.files.get(s.path))) }));
   }
+  /** 計画と段取りの表（計画のシートが無ければ1枚目）→ { plan, steps（無ければ null） } */
+  function gridsOf(X, book) { return { plan: sheetGrid(X, book, '計画') || X.gridOf(book), steps: sheetGrid(X, book, STEP_SHEET) }; }
   function headKey(v) { return nfkc(v).replace(/\s/g, '').replace(/[（(][^）)]*[）)]$/, ''); }
   /**
    * 見出しの字 → 15か月の何番目か → { i, old, plain } か null。
@@ -529,7 +528,6 @@
         if (next.loss === null && deptMeta[next.dept].lossOnAdd !== null) next.loss = deptMeta[next.dept].lossOnAdd;
         return out.push({ kind: 'add', rowNo: row.rowNo, item: null, next: next, fields: [] });
       }
-      if (!canWrite(item.dept)) return bad('担当の部門ではありません');
       if (next.dept && next.dept !== item.dept) return bad('部門は変えられません（画面で消して、足し直します）');
       if (!next.name) return bad('品名を空にはできません');
       var fields = [];
@@ -537,6 +535,7 @@
       ['name', 'maker', 'spec', 'cat'].forEach(function (k) { if (next[k] !== String(item[k] || '')) fields.push(k); });
       ['price', 'cost', 'loss'].forEach(function (k) { var a = item[k] === undefined ? null : item[k]; if (!(a === next[k] || (a !== null && next[k] !== null && Number(a) === Number(next[k])))) fields.push(k); });
       for (var mm = 0; mm < NM; mm++) { if (inFile[mm] && (item.months[mm] || 0) !== next.months[mm]) fields.push('m' + mm); }
+      if (fields.length && !canWrite(item.dept)) return bad('担当の部門ではありません');      // 担当でない部門の行も見られる（0.3.0）＝変えていなければ「同じ」
       var fileVer = readNum(row.ver, 'yen').value;
       var kind = fields.length ? 'change' : 'same';
       if (fields.length && fileVer !== null && fileVer < item.ver) kind = 'conflict';
@@ -635,13 +634,13 @@
         next.dept = dept;
         return out.push({ kind: 'add', rowNo: row.rowNo, item: null, next: next, fields: [] });
       }
-      if (!canWrite(item.dept)) return bad('担当の部門ではありません');
       if (row.dept !== undefined && row.dept !== null && String(row.dept).trim() && nfkc(row.dept).trim() !== item.dept) return bad('部門は変えられません');
       if (item.std && next.name !== nfkc(item.name).replace(/\s+/g, ' ').trim()) return bad('標準の実施項目の名前は変えられません（' + item.name + '）');
       if (item.std) next.name = item.name;                         // 標準の名前は窓口の字のまま（読むときに全角のかっこを半角にしたので戻す）
       if (!next.name) return bad('実施項目を空にはできません');
       var fields = [];
       Object.keys(STEP_FIELDS).forEach(function (k) { if (String(next[k] || '') !== String(item[k] || '')) fields.push(k); });
+      if (fields.length && !canWrite(item.dept)) return bad('担当の部門ではありません');
       var fileVer = readNum(row.ver, 'yen').value;
       var kind = fields.length ? 'change' : 'same';
       if (fields.length && fileVer !== null && fileVer < item.ver) kind = 'conflict';
@@ -696,7 +695,7 @@
     sum: sum, fmt: fmt, kyen: kyen, nfkc: nfkc, readNum: readNum, janOf: janOf, janOk: janOk, calc: calc, lossMissing: lossMissing, splitByArea: splitByArea,
     readDate: readDate, dateLabel: dateLabel, serialOf: serialOf, phaseOf: phaseOf, stepMonths: stepMonths, stepsThisMonth: stepsThisMonth,
     addDays: addDays, bandRange: bandRange, xOfDate: xOfDate, dateOfX: dateOfX, stepBars: stepBars, bandGap: bandGap, dragBars: dragBars, barDates: barDates, barText: barText,
-    templateFiles: templateFiles, writePlanBook: writePlanBook, zipScan: zipScan, checkUpload: checkUpload, gridsOf: gridsOf,
+    templateFiles: templateFiles, writePlanBook: writePlanBook, zipScan: zipScan, checkUpload: checkUpload, gridsOf: gridsOf, sheetGrid: sheetGrid, headKey: headKey, monthOfHead: monthOfHead,
     readPlanGrid: readPlanGrid, diffImport: diffImport, readStepGrid: readStepGrid, diffSteps: diffSteps, importBody: importBody
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PlanCore = api;

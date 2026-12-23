@@ -6,9 +6,15 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>計画実行（上位単品の年間販売計画）</title>
-<link rel="icon" href="data:,">
+<!-- home-icon -->
+<link rel="icon" href="home/tab.svg?v=2cb624d0" type="image/svg+xml">
+<link rel="apple-touch-icon" href="home/icon-180.png?v=2cb624d0">
+<link rel="manifest" href="home/manifest.webmanifest?v=2cb624d0">
+<meta name="apple-mobile-web-app-title" content="年間販売計画">
+<!-- /home-icon -->
 <link rel="stylesheet" href="mitsubachi.css?v=0.4.1">
-<link rel="stylesheet" href="app.css?v=0.2.9">
+<link rel="stylesheet" href="popwin.css?v=0.3.0">
+<link rel="stylesheet" href="app.css?v=0.3.0">
 </head>
 <body>
 <header class="top" role="banner">
@@ -60,19 +66,23 @@
 </div>
 <div class="veil" id="busy" hidden></div>
 
-<script src="config.js?v=0.2.9"></script>
-<script src="vendor/zip.js?v=0.2.9"></script>
-<script src="vendor/xlsx.js?v=0.2.9"></script>
-<script src="vendor/formula.js?v=0.2.9"></script>
-<script src="vendor/book.js?v=0.2.9"></script>
-<script src="vendor/search-norm.js?v=0.2.9"></script>
-<script src="vendor/search-words.js?v=0.2.9"></script>
-<script src="plan_core.js?v=0.2.9"></script>
-<script src="login.js?v=0.2.9"></script>
+<script src="config.js?v=0.3.0"></script>
+<script src="vendor/zip.js?v=0.3.0"></script>
+<script src="vendor/xlsx.js?v=0.3.0"></script>
+<script src="vendor/formula.js?v=0.3.0"></script>
+<script src="vendor/book.js?v=0.3.0"></script>
+<script src="vendor/search-norm.js?v=0.3.0"></script>
+<script src="vendor/search-words.js?v=0.3.0"></script>
+<script src="plan_core.js?v=0.3.0"></script>
+<script src="alloc_core.js?v=0.3.0"></script>
+<script src="alloc_book.js?v=0.3.0"></script>
+<script src="login.js?v=0.3.0"></script>
 <script src="mitsubachi.js?v=0.4.1"></script>
-<script src="help.js?v=0.2.9"></script>
-<script src="cand.js?v=0.2.9"></script>
-<script src="room.js?v=0.2.9"></script>
-<script src="app.js?v=0.2.9"></script>
+<script src="help.js?v=0.3.0"></script>
+<script src="popwin.js?v=0.3.0"></script>
+<script src="cand.js?v=0.3.0"></script>
+<script src="alloc.js?v=0.3.0"></script>
+<script src="room.js?v=0.3.0"></script>
+<script src="app.js?v=0.3.0"></script>
 </body>
 </html>

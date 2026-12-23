@@ -79,6 +79,8 @@
   function me() { return R.D.me; }
   function canWrite(dept) { var m = me(); return !!m.canWrite && m.write.indexOf(dept) >= 0; }
   function deptNames() { return meta().depts.map(function (d) { return d.name; }).filter(function (n) { return me().read.indexOf(n) >= 0; }); }
+  /** 最初に開く部門: バイヤーは担当の（1つめの）部門・ほかの人は全部門 */
+  function firstDept(d) { var m = d.me, a = m.admin || !m.canWrite ? [] : d.meta.depts.filter(function (x) { return m.write.indexOf(x.name) >= 0; }); return a.length ? a[0].name : '全部門'; }
   function deptColor(n) { return P.DEPT_COLORS[n] || { bg: '#fff', accent: '#94a3b8' }; }
   function inDept(x) { return R.dept === '全部門' || x.dept === R.dept; }
   function writableInView() { return deptNames().filter(function (n) { return (R.dept === '全部門' || R.dept === n) && canWrite(n); }); }
@@ -127,6 +129,7 @@
   function reloadAll() {
     var w = bigWait('表を読み直しています…', false);
     if (root.KeikakuCand) root.KeikakuCand.forget();
+    if (root.KeikakuAlloc) root.KeikakuAlloc.forget();
     return R.api('getPlan', {}).then(function (d) { w.end(); setData(d); render(); }, function (e) { w.end(); if (!writeErr(e, '表を読み直せませんでした')) pop(R.els.save, e.message); });
   }
   function schedule(inp, fn) { clearTimeout(inp._t); R.timers.add(inp); inp._t = setTimeout(function () { R.timers.delete(inp); fn(inp); }, 700); }
@@ -148,6 +151,12 @@
     return { q: q, nq: nq, terms: q && SN ? SN.terms(q) : null, digits: /^\d{3,}$/.test(nq) ? nq : null };
   }
   function hitQ(Q, id, src) { if (!Q.q) return true; var k = keyOf(id, src); return Q.terms ? SN.hit(k.k, Q.terms) : k.plain.indexOf(Q.nq) >= 0; }
+  /** 品が、いま探している字に当たるか（店への割り振りの画面で使う・計画の表と同じ探し方） */
+  var mq = null;
+  function matchItem(it) {
+    if (!mq || mq.of !== R.q) { mq = query(); mq.of = R.q; }
+    return !mq.q || !!(mq.digits && String(it.jan).indexOf(mq.digits) >= 0) || hitQ(mq, it.id, srcText(it));
+  }
   function areaOf(it) { return it.area || P.AREA_ALL; }
   function needCheck(it) { return it.catSt === 'check'; }
   /** 惣菜の行で原価（納価）の無い行（番号表・デリカプランナー・POS のどれにも無かった・手でも入れていない） */
@@ -182,7 +191,12 @@
     var part = sp.a.filter(function (p) { return p.a === area; })[0]; if (!part) return null;
     return { id: it.id + '~' + area, of: it, area: area, dept: it.dept, name: part.name, jan: part.code, cat: it.cat, catCode: it.catCode, catSt: it.catSt, maker: it.maker, spec: it.spec,
       price: it.price, cost: it.cost, loss: it.loss, costSrc: it.costSrc, src: it.src, ver: it.ver,
-      months: P.splitByArea(sp.a, it.months)[area], ly: it.ly ? P.splitByArea(sp.a, it.ly)[area] : part.ly.slice() };
+      months: areaMonths(it, area), ly: it.ly ? P.splitByArea(sp.a, it.ly)[area] : part.ly.slice() };
+  }
+  /** 全社の1行の、そのエリアの月の数: 店の数の合計（am）。店の割合がまだの月・直した直後で窓口の答えを待っている月は、前年のエリアの割合で分ける */
+  function areaMonths(it, area) {
+    var by = P.splitByArea(it.split.a, it.months)[area], am = it.am; if (!am) return by;
+    return by.map(function (v, m) { var s = 0; Object.keys(am).forEach(function (a) { s += am[a][m] || 0; }); return s === (it.months[m] || 0) ? (am[area] ? am[area][m] || 0 : 0) : v; });
   }
   function rowOf(id) { return R.byId[id] || (R.splitById && R.splitById[id]) || null; }
   /** エリアで名前が違う品: エリアごとの元の名前と番号（吹き出しと、押して出す並び） */
@@ -220,7 +234,7 @@
     { id: 'cand', no: '1', name: '候補から選ぶ' },
     { id: 'plan', no: '2', name: '計画を書く' },
     { id: 'steps', no: '3', name: '段取り表' },
-    { id: 'alloc', no: '4', name: '店への割り振り', later: true },
+    { id: 'alloc', no: '4', name: '店への割り振り' },
     { id: 'prog', no: '5', name: '進み具合', later: true },
     { id: 'admin', no: '管', name: '管理', admin: true }
   ];
@@ -242,7 +256,7 @@
       var no = el('span', { class: 'no', text: n === '全部門' ? '全' : n.charAt(0) });
       if (n !== '全部門') { no.style.background = c.bg; no.style.color = c.accent; }
       var cnt = n === '全部門' ? src.length : src.filter(function (x) { return x.dept === n; }).length;
-      d.appendChild(el('a', { href: '#', 'data-dept': n, class: on ? 'on' : null, 'aria-current': on ? 'true' : null }, no, n, el('span', { class: 'cnt', text: String(cnt) })));
+      d.appendChild(el('a', { href: '#', 'data-dept': n, class: on ? 'on' : null, 'aria-current': on ? 'true' : null }, no, n, !me().admin && n !== '全部門' && canWrite(n) ? el('span', { class: 'tag mine', text: '担当' }) : null, el('span', { class: 'cnt', text: String(cnt) })));
     });
   }
   function renderNow() {
@@ -296,13 +310,13 @@
     var st = history.state || { v: R.view, d: 0 };
     var fromGuide = guideSec !== null;   // null＝画面の中の釦から（戻る釦は「ひとつ前に戻る」のまま）
     if (fromGuide) history.replaceState(Object.assign({}, st, { g: guideSec, gs: guideScroll }), '', location.hash);
-    var view = { plan: 'plan', xout: 'plan', xin: 'plan', check: 'plan', steps: 'steps', admin: 'admin', upload: 'admin', cand: 'cand', mis: 'cand', fix: 'cand', link: 'cand', now: R.view === 'admin' ? 'plan' : R.view }[target] || 'plan';
+    var view = { plan: 'plan', xout: 'plan', xin: 'plan', check: 'plan', steps: 'steps', admin: 'admin', upload: 'admin', cand: 'cand', mis: 'cand', fix: 'cand', link: 'cand', alloc: 'alloc', axout: 'alloc', axin: 'alloc', now: R.view === 'admin' ? 'plan' : R.view }[target] || 'plan';
     if (!validView(view)) view = 'plan';
     if (view === 'cand' && root.KeikakuCand) root.KeikakuCand.go({ cand: 'list', mis: 'mis', fix: 'fix', link: 'link' }[target]);
     if (target === 'check') R.only = 'check';
     history.pushState(fromGuide ? { v: view, d: (st.d || 0) + 1, fg: 1 } : { v: view, d: (st.d || 0) + 1 }, '', '#' + view);
     R.view = view; render(); navState();
-    var t = target === 'xout' ? $('#xOut') : target === 'xin' ? $('#xInL') : target === 'now' ? R.els.now : target === 'upload' ? $('#admCand') : view === 'cand' ? ($('#candBody') || R.el) : ($('.tbl-wrap', R.el) || R.el);
+    var t = target === 'xout' ? $('#xOut') : target === 'xin' ? $('#xInL') : target === 'now' ? R.els.now : target === 'upload' ? $('#admCand') : view === 'alloc' ? ($(target === 'axout' ? '#axOut' : target === 'axin' ? '#axInL' : '#alTools') || $('#alTools') || R.el) : view === 'cand' ? ($('#candBody') || R.el) : ($('.tbl-wrap', R.el) || R.el);
     if (!t) return;
     window.scrollTo(0, Math.max(0, t.getBoundingClientRect().top + window.scrollY - 140));
     t.classList.remove('flash'); void t.offsetWidth; t.classList.add('flash');
@@ -312,10 +326,10 @@
 
   function render() {
     $$('.pop').forEach(function (x) { x.remove(); });
-    R.token++;
+    R.token++; if (root.KeikakuHelp) root.KeikakuHelp.hide(); if (root.PopWin) root.PopWin.close();
     renderSide(); renderNow(); setYearHead();
     clear(R.el);
-    if (R.view === 'steps') renderSteps(); else if (R.view === 'admin') renderAdmin(); else if (R.view === 'cand') renderCand(); else renderPlan();
+    if (R.view === 'steps') renderSteps(); else if (R.view === 'admin') renderAdmin(); else if (R.view === 'cand') renderCand(); else if (R.view === 'alloc') renderAlloc(); else renderPlan();
   }
   // =================================================================== 1. 候補から選ぶ（中身は cand.js）
   /** cand.js に渡す道具（同じ物を1回だけ作る） */
@@ -331,10 +345,17 @@
       rerender: function () { render(); },
       done: function () { R.renderDone = true; if (R.hooks.onRendered) R.hooks.onRendered(R.view); },
       perf: function (k, ms) { R.perf[k] = ms; },
+      schedule: schedule, drop: function (inp) { clearTimeout(inp._t); R.timers.delete(inp); }, flush: flushAll, renderRows: renderRows, monthTop: monthTop, match: matchItem,
+      item: function (id) { return R.byId[id] || null; }, side: function () { renderSide(); renderNow(); },
       lastFix: function (b) { R.lastFix = b; },
       reload: function () { return R.api('getPlan', {}).then(function (fresh) { setData(fresh); renderSide(); renderNow(); }); }
     };
     return R.ctx;
+  }
+  function renderAlloc() {
+    if (!root.KeikakuAlloc) { R.el.appendChild(el('p', { class: 'bad', text: '店への割り振りの画面を読めませんでした。読み込み直してください。' })); return; }
+    R.renderDone = false;
+    root.KeikakuAlloc.render(R.el, ctx());
   }
   function renderCand() {
     if (!root.KeikakuCand) { R.el.appendChild(el('p', { class: 'bad', text: '候補の画面を読めませんでした。読み込み直してください。' })); return; }
@@ -360,7 +381,7 @@
     step(25);                                        // 見える所の行を先に（残りは次の手番で）
   }
   function hintText(n, unit) {
-    return meta().label + '・' + (R.dept === '全部門' ? '全部門' : R.dept) + '・' + n + ' ' + unit + (R.q ? '（「' + R.q + '」で探した）' : '') + (me().canWrite ? '' : '・見るだけ');
+    return meta().label + '・' + (R.dept === '全部門' ? '全部門' : R.dept) + '・' + n + ' ' + unit + (R.q ? '（「' + R.q + '」で探した）' : '') + ((R.dept === '全部門' ? me().canWrite : canWrite(R.dept)) ? '' : '・見るだけ');
   }
   function fileButtons() {
     var out = [el('button', { type: 'button', class: 'btn', id: 'xOut', text: 'Excel を落とす', title: 'いまの中身の入った Excel（計画と段取りの2枚）' })];
@@ -396,9 +417,9 @@
       el('span', { text: '計は2つ: 1〜3月の計・年度の計（4〜翌3月）。売上・粗利は年度の12か月・金額は千円' }),
       el('span', null, el('span', { class: 'sw loss' }), '生鮮でロス率が空'),
       el('span', null, el('span', { class: 'badge chk', text: '確かめて' }), '分類を一覧から選ぶ'),
-      el('span', { text: '見出しに手を置く（押す）と、何を書くかが出ます' }),
+      el('span', { text: '見出しを押すと、何を書くかが出ます' }),
       w ? el('span', { text: '手を止めると自動保存・Enter で下の行へ' }) : null,
-      list.some(function (x) { return x.of; }) ? el('span', null, el('span', { class: 'tag split', text: '全社の行の' + R.area + 'の分' }), '前年の' + R.area + 'の割合で分けた数（見るだけ・書くのは「全社」）') : null));
+      list.some(function (x) { return x.of; }) ? el('span', null, el('span', { class: 'tag split', text: '全社の行の' + R.area + 'の分' }), R.area + 'の店の分を足した数（見るだけ・書くのは「全社」）') : null));
     var pp = pairPanel(); if (pp) R.el.appendChild(pp);
     R.stageEl = el('div', { id: 'stage' }); R.el.appendChild(R.stageEl);
     var table = el('table', { class: 'g', id: 'tPlan' });
@@ -517,7 +538,7 @@
     thead.appendChild(tot);
     return thead;
   }
-  /** 行の形を1回だけ作り、行ごとに写して値を入れる（描く速さ）。欄の td に data-help（手を置く・キーで入ると、何を書くかが出る） */
+  /** 行の形を1回だけ作り、行ごとに写して値を入れる（描く速さ）。欄の td に data-help（押す・キーで入ると、何を書くかが出る） */
   function planRowTpl(w) {
     var tr = el('tr');
     tr.appendChild(el('td', { class: 'stick nm l', 'data-help': 'name' }));
@@ -536,7 +557,7 @@
     var nm = tr.firstChild; nm.style.borderLeft = '5px solid ' + deptColor(it.dept).accent;
     if (w) { var ni = el('input', { class: 't', 'data-f': 'name', autocomplete: 'off', 'aria-label': '品名', value: it.name }); ni._o = it.name; nm.appendChild(ni); }
     else nm.appendChild(el('b', { text: it.name }));
-    nm.appendChild(el('span', { class: 'sub' }, it.dept + '・', areaOf(it) !== P.AREA_ALL ? el('span', { class: 'tag area', 'data-help': 'area', text: areaOf(it) }) : null, el('span', { 'data-help': 'jan', text: it.jan }), it.spec ? '・' + it.spec : null, it.split && it.split.d ? nameDiffTag(it) : null));
+    nm.appendChild(el('span', { class: 'sub' }, it.dept + '・', areaOf(it) !== P.AREA_ALL ? el('span', { class: 'tag area', 'data-help': 'area', text: areaOf(it) }) : null, el('span', { 'data-help': 'jan', text: it.jan }), it.spec ? '・' + it.spec : null, it.split && it.split.d ? nameDiffTag(it) : null, storeTag(it)));
     catCell(tr.querySelector('td.cat'), it, w);
     var ins = tr.getElementsByTagName('input');
     for (var i = 0; i < ins.length; i++) {
@@ -549,6 +570,11 @@
     if (!w) { var rb = tr.querySelector('button.rm'); if (rb) rb.remove(); }
     refreshRow(tr, it);
     return tr;
+  }
+  /** その品の店の数へ（手で直した店の数があれば、その数も）。店の割合が入っている部門だけ */
+  function storeTag(it) {
+    var c = meta().cand; if (!c || !c[it.dept] || !c[it.dept].st) return null;
+    return el('button', { type: 'button', class: 'tag tostore' + (it.stN ? ' fx' : ''), 'aria-label': it.name + ' の店の数を開く' + (it.stN ? '（手で直した数 ' + it.stN + ' か所）' : ''), text: it.stN ? '店の数・手 ' + it.stN + ' ›' : '店の数 ›' });
   }
   /** 全社の1行のエリアの分の行（見るだけ: 欄は書けない・消す無し）。数は全社の行で書く */
   function splitPlanRow(x) {
@@ -615,7 +641,7 @@
     var hit = (meta().classes[it.dept] || []).filter(function (c) { return c.code === code; })[0];
     it.catCode = code; if (hit) it.cat = hit.name; it.catSt = 'ok'; catCell(td, it, true); afterCat();
     enqueue(function () { return R.api('setCat', { id: it.id, code: code, before: before, opId: newOpId() }); }).then(function (r) {
-      if (r && r.ok) { Object.assign(it, r.item); R.perf.setCat = performance.now() - t0; }
+      if (r && r.ok) { if (root.KeikakuAlloc) root.KeikakuAlloc.bump(it.id, it.ver, r.item.ver); Object.assign(it, r.item); R.perf.setCat = performance.now() - t0; }
       else if (r && r.conflict) { Object.assign(it, r.item); pop(td, r.message); }
       else { Object.assign(it, prev); pop(td, (r && r.message) || '選べませんでした'); }
       if (td.isConnected && !td.querySelector('select')) catCell(td, it, true);
@@ -627,7 +653,7 @@
     var n = R.D.items.filter(function (x) { return inDept(x) && needCheck(x); }).length;
     var b = $('#planChips button[data-only="check"]'); if (b) { b.textContent = '確かめて ' + n; b.classList.toggle('warn', n > 0); }
   }
-  /** 手を置いた欄に足す1行（前年の同じ月・分類のいきさつ） */
+  /** 欄の説明に足す1行（前年の同じ月・分類のいきさつ） */
   function helpExtra(node, key) {
     if (!R || !node.closest) return null;
     if (key === 'nameDiff') return node.getAttribute('data-names') || null;
@@ -709,6 +735,7 @@
       var b = e.target.closest('button.rm'); if (b) { removeClick(b, 'item'); return; }
       var cb = e.target.closest('button.catb'); if (cb) { openCat(cb); return; }
       var nd = e.target.closest('button.namediff'); if (nd) { toggleNames(nd); return; }
+      var ts = e.target.closest('button.tostore'); if (ts) { var ti = R.byId[ts.closest('tr').dataset.id]; if (ti && root.KeikakuAlloc) { root.KeikakuAlloc.go({ id: ti.id, dept: ti.dept }); go('alloc'); } return; }
       var ok = e.target.closest('button.catok'); if (ok) { var tr = ok.closest('tr'), it = R.byId[tr.dataset.id]; if (it && it.catCode) { sendCat(it, tr, it.catCode); var nb = tr.querySelector('button.catb'); if (nb) nb.focus(); } }
     });
   }
@@ -741,6 +768,7 @@
     }
     enqueue(function () { return R.api('saveCell', { id: it.id, field: f, value: v, before: before, opId: opId }); }).then(function (res) {
       if (res && res.ok) {
+        if (root.KeikakuAlloc) root.KeikakuAlloc.bump(it.id, it.ver, res.item.ver);
         it.ver = res.item.ver; it.at = res.item.at; if (res.item.by) it.by = res.item.by; if (f === 'cost') { it.costSrc = res.item.costSrc || ''; refreshRow(tr, it); }
         var sv = valOf(res.item, f);
         if (sameV(valOf(it, f), v) && !sameV(sv, v)) { setValOf(it, f, sv); var s2 = showV(f, sv); if (inp._o === shown) { inp._o = s2; if (document.activeElement !== inp) inp.value = s2; } refreshRow(tr, it); updateTotals(); }
@@ -1249,7 +1277,8 @@
   function stamp() { var d = new Date(); return d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2); }
   function exportExcel() {
     var btn = $('#xOut'); flushAll();
-    var items = R.D.items.filter(inDept), steps = R.D.steps.filter(inDept);
+    var mine = function (x) { return inDept(x) && (R.dept !== '全部門' || me().role !== 'buyer' || canWrite(x.dept)); };
+    var items = R.D.items.filter(mine), steps = R.D.steps.filter(mine);
     if (!items.length && !steps.length) { pop(btn, '落とせる行がありません'); return; }
     var w = btnWait(btn, '作っています…'); var t0 = performance.now();
     var label = R.dept !== '全部門' ? R.dept : (me().role === 'buyer' ? me().write.join('・') : '全部門');
@@ -1452,24 +1481,23 @@
   function adminRoles(card) {
     clear(card); card.appendChild(el('h3', { text: '使う人の登録' }));
     var email = el('input', { type: 'email', id: 'arEmail', placeholder: '会社のメール', 'aria-label': '登録するメール', autocomplete: 'off' });
-    var role = el('select', { id: 'arRole', 'aria-label': '役割' }, el('option', { value: 'buyer', text: 'バイヤー' }), el('option', { value: 'viewer', text: '閲覧（本部）' }));
     var chips = el('span', { class: 'chips', role: 'group', 'aria-label': 'バイヤーの部門' }, R.admin.depts.map(function (d) { return el('button', { type: 'button', class: 'chip', 'data-d': d, 'aria-pressed': 'false', text: d }); }));
     var go = el('button', { type: 'button', class: 'btn pri', id: 'arGo', text: '登録する' });
-    card.appendChild(el('div', { class: 'form' }, email, role, go));
-    card.appendChild(el('div', { class: 'form' }, el('span', { class: 'hint', text: '部門（バイヤーだけ・押して選ぶ）' }), chips));
+    card.appendChild(el('div', { class: 'form' }, email, go));
+    card.appendChild(el('div', { class: 'form' }, el('span', { class: 'hint', text: '担当の部門（押して選ぶ）' }), chips));
+    card.appendChild(el('p', { class: 'hint', text: '登録するのは、計画を書くバイヤーだけです。見るだけの人は登録が要りません（会社のアカウントの全員が見られます）。' }));
     chips.addEventListener('click', function (e) { var b = e.target.closest('button.chip'); if (!b) return; var on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); });
-    role.addEventListener('change', function () { chips.parentNode.hidden = role.value !== 'buyer'; });
     go.addEventListener('click', function () {
       var depts = $$('button.chip.on', chips).map(function (b) { return b.getAttribute('data-d'); });
       var w = btnWait(go, '登録しています…');
-      R.api('setRole', { email: email.value, role: role.value, depts: depts }).then(function (r) { w.end(); R.admin.roles = r.roles; drawRoles(); email.value = ''; pop(go, '登録しました（次の操作から効きます）。', true); }, function (e) { w.end(); pop(go, e.message); });
+      R.api('setRole', { email: email.value, role: 'buyer', depts: depts }).then(function (r) { w.end(); R.admin.roles = r.roles; drawRoles(); email.value = ''; pop(go, '登録しました（次の操作から効きます）。', true); }, function (e) { w.end(); pop(go, e.message); });
     });
     var tb = el('tbody');
     card.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tRoles' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: 'メール' }), el('th', { class: 'l', text: '役割' }), el('th', { class: 'l', text: '部門' }), el('th', { class: 'l', text: '直した時刻' }), el('th', { text: '外す' }))), tb)));
     function drawRoles() {
       clear(tb);
       R.admin.roles.forEach(function (r) {
-        tb.appendChild(el('tr', { 'data-email': r.email }, el('td', { class: 'stick l', text: r.email }), el('td', { class: 'l', text: r.role === 'buyer' ? 'バイヤー' : '閲覧' }), el('td', { class: 'l', text: (r.depts || []).join('・') }), el('td', { class: 'l', text: r.at || '' }), el('td', null, el('button', { type: 'button', class: 'rm', text: '外す' }))));
+        tb.appendChild(el('tr', { 'data-email': r.email }, el('td', { class: 'stick l', text: r.email }), el('td', { class: 'l', text: r.role === 'buyer' ? 'バイヤー' : '閲覧（登録は要りません）' }), el('td', { class: 'l', text: (r.depts || []).join('・') }), el('td', { class: 'l', text: r.at || '' }), el('td', null, el('button', { type: 'button', class: 'rm', text: '外す' }))));
       });
       if (!R.admin.roles.length) tb.appendChild(el('tr', null, el('td', { class: 'stick l', colspan: '5', text: 'まだ登録がありません（管理者はスクリプト プロパティで決まります）。' })));
     }
@@ -1511,7 +1539,7 @@
       var a = e.target.closest('a'); if (!a) return; e.preventDefault();
       if (a.getAttribute('aria-disabled') === 'true') return;
       if (a.dataset.view) go(a.dataset.view);
-      else if (a.dataset.dept) { flushAll(); R.dept = a.dataset.dept; if (root.KeikakuCand) root.KeikakuCand.sideDept(); if (R.view === 'admin') go('plan'); else render(); }
+      else if (a.dataset.dept) { flushAll(); R.dept = a.dataset.dept; if (root.KeikakuCand) root.KeikakuCand.sideDept(); if (root.KeikakuAlloc) root.KeikakuAlloc.sideDept(); if (R.view === 'admin') go('plan'); else render(); }
       if (R.hooks.onNavigate) R.hooks.onNavigate();
     });
     E.now.addEventListener('click', function (e) { if (e.target.closest('#nowChk')) { flushAll(); R.only = 'check'; if (R.view === 'plan') render(); else go('plan'); return; } if (e.target.closest('#nowGo')) { R.stepFilter = 'month'; if (R.view === 'steps') render(); else go('steps'); } });
@@ -1521,8 +1549,8 @@
     window.addEventListener('beforeunload', function (e) { if (unsaved()) { flushAll(); e.preventDefault(); e.returnValue = ''; } });
   }
   function mount(o) {
-    if (R) { udClear(); setData(o.data); render(); return api; }      // ログインし直した（人が替わったかもしれない）＝元に戻すは忘れる
-    R = { api: o.api, els: o.els, el: o.els.room, hooks: o.hooks || {}, now: o.now || new Date(), D: null, view: 'plan', dept: '全部門', area: '全部', only: 'all', q: '', keys: Object.create(null), stepFilter: 'all', stage: null, token: 0, timers: new Set(), perf: {}, renderDone: false };
+    if (R) { udClear(); if (o.data.me.email !== me().email) { R.dept = firstDept(o.data); R.stage = null; if (root.KeikakuCand) root.KeikakuCand.forget(); if (root.KeikakuAlloc) root.KeikakuAlloc.forget(); } setData(o.data); render(); return api; }      // ログインし直した（人が替わったかもしれない）＝元に戻すは忘れる
+    R = { api: o.api, els: o.els, el: o.els.room, hooks: o.hooks || {}, now: o.now || new Date(), D: null, view: 'plan', dept: firstDept(o.data), area: '全部', only: 'all', q: '', keys: Object.create(null), stepFilter: 'all', stage: null, token: 0, timers: new Set(), perf: {}, renderDone: false };
     setData(o.data);
     var hv = (location.hash || '').slice(1);
     if (/^(mis|fix|link)$/.test(hv) && root.KeikakuCand) { root.KeikakuCand.go(hv); hv = 'cand'; }   // 候補の中の見方は #mis などでも開ける
