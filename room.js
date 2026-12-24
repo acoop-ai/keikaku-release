@@ -79,8 +79,10 @@
   function me() { return R.D.me; }
   function canWrite(dept) { var m = me(); return !!m.canWrite && m.write.indexOf(dept) >= 0; }
   function deptNames() { return meta().depts.map(function (d) { return d.name; }).filter(function (n) { return me().read.indexOf(n) >= 0; }); }
-  /** 最初に開く部門: バイヤーは担当の（1つめの）部門・ほかの人は全部門 */
-  function firstDept(d) { var m = d.me, a = m.admin || !m.canWrite ? [] : d.meta.depts.filter(function (x) { return m.write.indexOf(x.name) >= 0; }); return a.length ? a[0].name : '全部門'; }
+  /** 最初に開く部門: この端末で最後に見ていた部門（初めては全部門） */
+  var DEPT_KEY = 'keikaku-dept-v1';
+  function firstDept(d) { var v = ''; try { v = localStorage.getItem(DEPT_KEY) || ''; } catch (_) { /* 覚えられない端末では全部門 */ } return d.meta.depts.some(function (x) { return x.name === v; }) ? v : '全部門'; }
+  function keepDept(n) { try { localStorage.setItem(DEPT_KEY, n); } catch (_) { /* 次は全部門で開く */ } }
   function deptColor(n) { return P.DEPT_COLORS[n] || { bg: '#fff', accent: '#94a3b8' }; }
   function inDept(x) { return R.dept === '全部門' || x.dept === R.dept; }
   function writableInView() { return deptNames().filter(function (n) { return (R.dept === '全部門' || R.dept === n) && canWrite(n); }); }
@@ -256,7 +258,7 @@
       var no = el('span', { class: 'no', text: n === '全部門' ? '全' : n.charAt(0) });
       if (n !== '全部門') { no.style.background = c.bg; no.style.color = c.accent; }
       var cnt = n === '全部門' ? src.length : src.filter(function (x) { return x.dept === n; }).length;
-      d.appendChild(el('a', { href: '#', 'data-dept': n, class: on ? 'on' : null, 'aria-current': on ? 'true' : null }, no, n, !me().admin && n !== '全部門' && canWrite(n) ? el('span', { class: 'tag mine', text: '担当' }) : null, el('span', { class: 'cnt', text: String(cnt) })));
+      d.appendChild(el('a', { href: '#', 'data-dept': n, class: on ? 'on' : null, 'aria-current': on ? 'true' : null }, no, n, el('span', { class: 'cnt', text: String(cnt) })));
     });
   }
   function renderNow() {
@@ -268,6 +270,8 @@
     box.appendChild(el('span', { class: 'ph' }, el('span', { class: 'pill ' + ph.kind, text: pill }), ph.text));
     var nChk = R.D.items.filter(function (it) { return inDept(it) && needCheck(it); }).length;
     if (nChk) box.appendChild(el('button', { type: 'button', class: 'tile warn', id: 'nowChk', title: '分類を自動で入れられなかった・分かれる行。一覧から選ぶと確かめ済み' }, '分類の確かめて', el('b', { text: String(nChk) }), '行'));
+    var ca = meta().candAuto || {};                 // 候補の自動の読み込みが止まっている（窓口が管理者にだけ渡す印）
+    if (ca.stop) box.appendChild(el('button', { type: 'button', class: 'tile warn', id: 'nowCand', title: '管理の「候補の自動取り込み」を開く' }, ca.stop === 'folder' ? '候補の自動の読み込み: フォルダが未設定' : '候補の自動の読み込みが止まっています（最後 ' + (ca.last ? ca.last.slice(5, 16) : 'なし') + '）'));
     if (tm.idx < 0) return;
     var tot = tm.done + tm.remain;
     var bar = el('span', { class: 'bar', 'aria-hidden': 'true' }, el('i')); bar.firstChild.style.width = (tot ? Math.round(tm.done / tot * 100) : 0) + '%';
@@ -1277,11 +1281,10 @@
   function stamp() { var d = new Date(); return d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2); }
   function exportExcel() {
     var btn = $('#xOut'); flushAll();
-    var mine = function (x) { return inDept(x) && (R.dept !== '全部門' || me().role !== 'buyer' || canWrite(x.dept)); };
-    var items = R.D.items.filter(mine), steps = R.D.steps.filter(mine);
+    var items = R.D.items.filter(inDept), steps = R.D.steps.filter(inDept);
     if (!items.length && !steps.length) { pop(btn, '落とせる行がありません'); return; }
     var w = btnWait(btn, '作っています…'); var t0 = performance.now();
-    var label = R.dept !== '全部門' ? R.dept : (me().role === 'buyer' ? me().write.join('・') : '全部門');
+    var label = R.dept;
     var rows = items.map(function (it) { return { id: it.id, ver: it.ver, dept: it.dept, area: areaOf(it), cat: catLabel(it), jan: it.jan, name: it.name, maker: it.maker, spec: it.spec, price: it.price, cost: it.cost, loss: it.loss, months: it.months.slice() }; });
     getTemplate().then(function (tpl) { return P.writePlanBook(root.BumonBook, root.YakuinXlsx, tpl, rows, { year: year(), title: '上位単品の年間販売計画（' + meta().label + '・' + label + '）', steps: steps }); }).then(function (bytes) {
       var blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -1460,54 +1463,22 @@
   // =================================================================== 管理（管理者だけ・窓口も毎回確かめる）
   function renderAdmin() {
     if (!me().admin) { R.view = 'plan'; renderPlan(); return; }
-    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '管理（管理者だけ）' }), el('span', { class: 'hint', text: '使う人の登録・計画の年度・候補の取り込み・記録' })));
+    R.el.appendChild(el('div', { class: 'tools' }, el('h2', { text: '管理（管理者だけ）' }), el('span', { class: 'hint', text: '計画の年度・候補の取り込み・記録' })));
     var grid = el('div', { class: 'adm' });
-    var cRole = el('div', { class: 'card', id: 'admRoles' }, el('h3', { text: '使う人の登録' }));
     var cYear = el('div', { class: 'card', id: 'admYear' }, el('h3', { text: '計画の年度' }));
     var cLog = el('div', { class: 'card', id: 'admLog' }, el('h3', { text: '記録（新しい順・300 行まで）' }));
     var cCand = el('div', { class: 'card', id: 'admCand' });
-    grid.appendChild(cRole); grid.appendChild(cYear); R.el.appendChild(grid);
+    grid.appendChild(cYear); R.el.appendChild(grid);
     R.el.appendChild(el('div', { style: { height: '14px' } })); R.el.appendChild(cCand);
     if (root.KeikakuCand) root.KeikakuCand.adminCard(cCand, ctx());
     R.el.appendChild(el('div', { style: { height: '14px' } })); R.el.appendChild(cLog);
     var tok = R.token;
-    var w1 = waitIn(cRole, '読み込み中…'), w2 = waitIn(cLog, '読み込み中…');
+    var w1 = waitIn(cYear, '読み込み中…'), w2 = waitIn(cLog, '読み込み中…');
     Promise.all([R.api('getAdmin', {}), R.api('getLog', { limit: 300 })]).then(function (x) {
       w1.end(); w2.end(); if (tok !== R.token) return;
-      R.admin = x[0]; adminRoles(cRole); adminYear(cYear); adminLog(cLog, x[1]);
+      R.admin = x[0]; adminYear(cYear); adminLog(cLog, x[1]);
       R.renderDone = true; if (R.hooks.onRendered) R.hooks.onRendered('admin');
-    }, function (e) { w1.end(); w2.end(); cRole.appendChild(el('p', { class: 'bad', text: e.message })); });
-  }
-  function adminRoles(card) {
-    clear(card); card.appendChild(el('h3', { text: '使う人の登録' }));
-    var email = el('input', { type: 'email', id: 'arEmail', placeholder: '会社のメール', 'aria-label': '登録するメール', autocomplete: 'off' });
-    var chips = el('span', { class: 'chips', role: 'group', 'aria-label': 'バイヤーの部門' }, R.admin.depts.map(function (d) { return el('button', { type: 'button', class: 'chip', 'data-d': d, 'aria-pressed': 'false', text: d }); }));
-    var go = el('button', { type: 'button', class: 'btn pri', id: 'arGo', text: '登録する' });
-    card.appendChild(el('div', { class: 'form' }, email, go));
-    card.appendChild(el('div', { class: 'form' }, el('span', { class: 'hint', text: '担当の部門（押して選ぶ）' }), chips));
-    card.appendChild(el('p', { class: 'hint', text: '登録するのは、計画を書くバイヤーだけです。見るだけの人は登録が要りません（会社のアカウントの全員が見られます）。' }));
-    chips.addEventListener('click', function (e) { var b = e.target.closest('button.chip'); if (!b) return; var on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); });
-    go.addEventListener('click', function () {
-      var depts = $$('button.chip.on', chips).map(function (b) { return b.getAttribute('data-d'); });
-      var w = btnWait(go, '登録しています…');
-      R.api('setRole', { email: email.value, role: 'buyer', depts: depts }).then(function (r) { w.end(); R.admin.roles = r.roles; drawRoles(); email.value = ''; pop(go, '登録しました（次の操作から効きます）。', true); }, function (e) { w.end(); pop(go, e.message); });
-    });
-    var tb = el('tbody');
-    card.appendChild(el('div', { class: 'tbl-wrap' }, el('table', { class: 'g', id: 'tRoles' }, el('thead', null, el('tr', null, el('th', { class: 'stick l', text: 'メール' }), el('th', { class: 'l', text: '役割' }), el('th', { class: 'l', text: '部門' }), el('th', { class: 'l', text: '直した時刻' }), el('th', { text: '外す' }))), tb)));
-    function drawRoles() {
-      clear(tb);
-      R.admin.roles.forEach(function (r) {
-        tb.appendChild(el('tr', { 'data-email': r.email }, el('td', { class: 'stick l', text: r.email }), el('td', { class: 'l', text: r.role === 'buyer' ? 'バイヤー' : '閲覧（登録は要りません）' }), el('td', { class: 'l', text: (r.depts || []).join('・') }), el('td', { class: 'l', text: r.at || '' }), el('td', null, el('button', { type: 'button', class: 'rm', text: '外す' }))));
-      });
-      if (!R.admin.roles.length) tb.appendChild(el('tr', null, el('td', { class: 'stick l', colspan: '5', text: 'まだ登録がありません（管理者はスクリプト プロパティで決まります）。' })));
-    }
-    tb.addEventListener('click', function (e) {
-      var b = e.target.closest('button.rm'); if (!b) return;
-      if (!b.classList.contains('armed')) { b.classList.add('armed'); b.textContent = 'もう一度押すと外す'; b._t = setTimeout(function () { b.classList.remove('armed'); b.textContent = '外す'; }, 4000); return; }
-      clearTimeout(b._t); b.disabled = true;
-      R.api('removeRole', { email: b.closest('tr').getAttribute('data-email') }).then(function (r) { R.admin.roles = r.roles; drawRoles(); }, function (e) { b.disabled = false; pop(b, e.message); });
-    });
-    drawRoles();
+    }, function (e) { w1.end(); w2.end(); cYear.appendChild(el('p', { class: 'bad', text: e.message })); });
   }
   function adminYear(card) {
     clear(card); card.appendChild(el('h3', { text: '計画の年度' }));
@@ -1539,10 +1510,10 @@
       var a = e.target.closest('a'); if (!a) return; e.preventDefault();
       if (a.getAttribute('aria-disabled') === 'true') return;
       if (a.dataset.view) go(a.dataset.view);
-      else if (a.dataset.dept) { flushAll(); R.dept = a.dataset.dept; if (root.KeikakuCand) root.KeikakuCand.sideDept(); if (root.KeikakuAlloc) root.KeikakuAlloc.sideDept(); if (R.view === 'admin') go('plan'); else render(); }
+      else if (a.dataset.dept) { flushAll(); R.dept = a.dataset.dept; keepDept(R.dept); if (root.KeikakuCand) root.KeikakuCand.sideDept(); if (root.KeikakuAlloc) root.KeikakuAlloc.sideDept(); if (R.view === 'admin') go('plan'); else render(); }
       if (R.hooks.onNavigate) R.hooks.onNavigate();
     });
-    E.now.addEventListener('click', function (e) { if (e.target.closest('#nowChk')) { flushAll(); R.only = 'check'; if (R.view === 'plan') render(); else go('plan'); return; } if (e.target.closest('#nowGo')) { R.stepFilter = 'month'; if (R.view === 'steps') render(); else go('steps'); } });
+    E.now.addEventListener('click', function (e) { if (e.target.closest('#nowChk')) { flushAll(); R.only = 'check'; if (R.view === 'plan') render(); else go('plan'); return; } if (e.target.closest('#nowCand')) { go('admin'); return; } if (e.target.closest('#nowGo')) { R.stepFilter = 'month'; if (R.view === 'steps') render(); else go('steps'); } });
     E.back.addEventListener('click', function () { if ((history.state || {}).d > 0) history.back(); });
     E.top.addEventListener('click', toTop);
     window.addEventListener('popstate', onPop);

@@ -383,7 +383,6 @@ button.hand{cursor:pointer;width:18px;height:28px;padding:0;margin-right:1px;ver
 button.hand:hover,.pw-on button.hand{background:#facc15;}
 .al-t td.fx{background:#fefce8;} .al-t td.fx input.n{width:37px;padding:2px 2px;border-color:#eab308;} .al-t td.fx input.n.mid{width:46px;} .al-t td.fx input.n.big{width:60px;} .al-t td.fx input.n.xl{width:78px;}
 .tag.wf{background:#fff7ed;color:#9a3412;border:1px solid #fdba74;}
-.tag.mine{background:#e8f1fb;color:#0b3d75;}
 button.tag.tostore{background:#fff;color:#1d4ed8;border:1px solid #bfdbfe;font-family:inherit;font-size:12px;min-height:24px;padding:1px 7px;cursor:pointer;line-height:1.4;}
 button.tag.tostore:hover{background:#eff6ff;} button.tag.tostore.fx{background:#fef9c3;border-color:#eab308;color:#713f12;}
 .ask{border:0;border-bottom:1px dashed #64748b;background:transparent;color:#334155;font-size:13px;padding:4px 1px;cursor:pointer;}

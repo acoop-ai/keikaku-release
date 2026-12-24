@@ -258,7 +258,7 @@
     var addB = el('button', { type: 'button', class: 'btn pri', id: 'cAdd', 'data-help': 'cAdd', disabled: true, text: '選んだ品を計画に足す（0 品）' });
     var ly = el('input', { type: 'checkbox', id: 'cWithLy' }); ly.checked = S.withLy;
     if (w) { bar.appendChild(addB); bar.appendChild(el('label', { class: 'ck', 'data-help': 'cWithLy' }, ly, ' 前年の数量を月に入れる（1〜3月も・あとで直す）')); }
-    else bar.appendChild(el('span', { class: 'hint', text: '見るだけ（足すのは担当のバイヤー）' }));
+    else bar.appendChild(el('span', { class: 'hint', text: '見るだけ（足すのは本部のアカウント）' }));
     bar.appendChild(el('span', { class: 'hint', id: 'candCount', text: list.length + ' 品' + (C.q() ? '（「' + C.q() + '」で探した）' : '') }));
     pane.appendChild(bar);
     var tb = el('tbody'), ncol = sz ? 11 : 10;
@@ -345,7 +345,7 @@
     var state = el('div', { class: 'pstate' }, el('b', { text: 'いま: ' + (now === 'sum' ? '計画に合算（全社の1行）で入っている' : now === 'split' ? '計画にエリアごとの行で入っている' : '計画にない（選ぶと、その形で計画に足す）') }),
       el('span', { class: 'hint', text: last ? '　選んだ ' + last.at.slice(5, 16) + '（' + MODE_LABEL[last.mode] + (last.by ? '・' + last.by : '') + '）' + (last.undone ? '・元に戻した' : '') : '　まだ選んでいない' }));
     box.appendChild(state);
-    if (!w) { box.appendChild(el('p', { class: 'hint', text: '見るだけ（選ぶのは担当のバイヤー）' })); return box; }
+    if (!w) { box.appendChild(el('p', { class: 'hint', text: '見るだけ（選ぶのは本部のアカウント）' })); return box; }
     var bt = function (mode, text, on) { return el('button', { type: 'button', class: 'btn' + (j.rec === mode ? ' pri' : ''), 'data-pmode': mode, 'aria-pressed': String(now === mode), disabled: on ? null : true, text: text }); };
     box.appendChild(el('div', { class: 'pbtns acts' }, bt('sum', '合算にする（全社の1行）', now !== 'sum'), bt('split', '分ける（エリアごとの行）', now !== 'split'),
       el('button', { type: 'button', class: 'btn', 'data-pmode': 'undo', disabled: last && !last.undone ? null : true, text: '元に戻す' }),
@@ -560,8 +560,9 @@
     C.clear(box);
     var a = auto();
     box.appendChild(el('h3', { text: '候補の自動取り込み' }));
-    if (!a.on) { box.appendChild(el('p', { class: 'hint', text: '候補のフォルダが決まっていないので、自動では読みません（下の「候補の取り込み」で入れます）。' })); return; }
+    if (!a.on) { box.appendChild(el('p', { class: 'hint', text: '候補のフォルダが決まっていないので、自動では読みません。決め方は利用ガイドの「管理」（それまでは、下の「候補の取り込み」で入れます）。' })); return; }
     box.appendChild(el('p', { class: 'hint' }, '本部の PC が毎月1日に作ってドライブへ置き、窓口が自動で読みます。最後に読んだ ', el('b', { text: a.last ? a.last.slice(5, 16) : 'まだ' }), '・次に入るのは ', el('b', { text: a.next ? md(a.next) : '' })));
+    if (a.stop) box.appendChild(el('p', { class: 'bad', id: 'autoStop', text: '自動の読み込みが止まっています。まず「今すぐ読む」を押します。次の日も止まっていたら、利用ガイドの「管理」の直し方へ。' }));
     var res = a.result || [];
     if (res.length) {
       var tb = el('tbody');

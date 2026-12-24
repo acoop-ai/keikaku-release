@@ -489,7 +489,7 @@
       if (item) present[item.id] = true;
       function bad(reason) { out.push({ kind: 'bad', rowNo: row.rowNo, item: item, reason: reason, name: row.name }); }
       if (row.formulas && row.formulas.length) return bad('式が入っています（' + row.formulas.slice(0, 3).join('・') + '）。数か字で入れてください');
-      if (id && !item) return bad('この行は見つかりません（消されたか、担当でない部門の行です）');
+      if (id && !item) return bad('この行は見つかりません（消されたか、ほかの年度の行です）');
       if (item && hasArea && area !== (item.area || AREA_ALL)) return bad('エリアは変えられません（画面で消して、足し直します）');
       var key = item ? item.id : 'J' + area + '|' + jan;
       if (seen[key]) return bad('上の ' + seen[key] + ' 行目と同じ単品です（上の行を使います）');
@@ -520,7 +520,7 @@
         if (!janOk(jan)) return bad('JAN の桁か確かめの数字が合いません');
         if (!next.name) return bad('品名がありません');
         if (!deptMeta[next.dept]) return bad('部門の名前が違います（' + state.meta.depts.map(function (d) { return d.name; }).join('・') + '）');
-        if (!canWrite(next.dept)) return bad('担当の部門ではありません');
+        if (!canWrite(next.dept)) return bad('見るだけの人は入れられません');
         if (isInstore(jan) && (!area || area === AREA_ALL)) return bad('インストアの品（02 で始まる番号）は、エリアを入れます' + (areas.length ? '（' + areas.join('・') + '）' : ''));
         if (!isInstore(jan) && area !== AREA_ALL) return bad('JAN の品のエリアは「' + AREA_ALL + '」です（全社で1行）');
         if (area !== AREA_ALL && areas.indexOf(area) < 0) return bad('エリアの名前が違います' + (areas.length ? '（' + areas.join('・') + '）' : '（候補を取り込んだ後に足せます）'));
@@ -535,7 +535,7 @@
       ['name', 'maker', 'spec', 'cat'].forEach(function (k) { if (next[k] !== String(item[k] || '')) fields.push(k); });
       ['price', 'cost', 'loss'].forEach(function (k) { var a = item[k] === undefined ? null : item[k]; if (!(a === next[k] || (a !== null && next[k] !== null && Number(a) === Number(next[k])))) fields.push(k); });
       for (var mm = 0; mm < NM; mm++) { if (inFile[mm] && (item.months[mm] || 0) !== next.months[mm]) fields.push('m' + mm); }
-      if (fields.length && !canWrite(item.dept)) return bad('担当の部門ではありません');      // 担当でない部門の行も見られる（0.3.0）＝変えていなければ「同じ」
+      if (fields.length && !canWrite(item.dept)) return bad('見るだけの人は入れられません');      // 変えていなければ「同じ」
       var fileVer = readNum(row.ver, 'yen').value;
       var kind = fields.length ? 'change' : 'same';
       if (fields.length && fileVer !== null && fileVer < item.ver) kind = 'conflict';
@@ -608,7 +608,7 @@
       var name0 = row.name === null || row.name === undefined ? '' : String(row.name);
       function bad(reason) { out.push({ kind: 'bad', rowNo: row.rowNo, item: item, reason: reason, name: item ? item.name : name0 }); }
       if (row.formulas.length) return bad('式が入っています（' + row.formulas.slice(0, 3).join('・') + '）。日付か字で入れてください');
-      if (id && !item) return bad('この段取りの行は見つかりません（消されたか、担当でない部門の行です）');
+      if (id && !item) return bad('この段取りの行は見つかりません（消されたか、ほかの年度の行です）');
       if (item && seen[item.id]) return bad('上の ' + seen[item.id] + ' 行目と同じ段取りです（上の行を使います）');
       if (item) seen[item.id] = row.rowNo;
       var next = {}, badMsg = null;
@@ -630,7 +630,7 @@
         if (!next.name) return bad('実施項目がありません');
         var dept = row.dept === null || row.dept === undefined ? '' : nfkc(row.dept).trim();
         if (!dept && me.write.length === 1) dept = me.write[0];
-        if (!canWrite(dept)) return bad(dept ? '担当の部門ではありません' : '部門を入れてください');
+        if (!canWrite(dept)) return bad(!dept ? '部門を入れてください' : me.canWrite ? '部門の名前が違います（' + me.write.join('・') + '）' : '見るだけの人は入れられません');
         next.dept = dept;
         return out.push({ kind: 'add', rowNo: row.rowNo, item: null, next: next, fields: [] });
       }
@@ -640,7 +640,7 @@
       if (!next.name) return bad('実施項目を空にはできません');
       var fields = [];
       Object.keys(STEP_FIELDS).forEach(function (k) { if (String(next[k] || '') !== String(item[k] || '')) fields.push(k); });
-      if (fields.length && !canWrite(item.dept)) return bad('担当の部門ではありません');
+      if (fields.length && !canWrite(item.dept)) return bad('見るだけの人は入れられません');
       var fileVer = readNum(row.ver, 'yen').value;
       var kind = fields.length ? 'change' : 'same';
       if (fields.length && fileVer !== null && fileVer < item.ver) kind = 'conflict';
