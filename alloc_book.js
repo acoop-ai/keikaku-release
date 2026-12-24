@@ -1,6 +1,6 @@
 // 店ごとの Excel（0.3.0・PO 12/23）: 1部門ずつ、1行＝品×店・列＝15か月。いまの数（自動の割り振り＋手で直した数）が入った形で出し、変わった升だけを入れる。
 //   軽くする工夫: いつもの計画の Excel とは別のファイル（押したときに作る）。落としたときの数は、店ごとには持たず、品ごとに1行（全店の数・割合・手直し）を「控え」の隠しシートに置き、上げたときに計算で戻す。
-//   空の升は 0（計画の Excel と同じ）。式の升・足した行・担当でない部門は入れない（理由を出す）。
+//   空の升は 0（計画の Excel と同じ）。式の升・足した行・見るだけの人は入れない（理由を出す）。
 (function (root) {
   'use strict';
   var node = typeof module !== 'undefined' && module.exports;
@@ -138,7 +138,7 @@
       if (!id) return bad(row, '行の番号がありません（足した行は入りません。品は「2. 計画を書く」で足します）');
       if (!it) return bad(row, 'この行は見つかりません（消されたか、ほかの年度の行です）');
       if (it.dept !== st.dept) return bad(row, 'いま開いている部門（' + st.dept + '）の行ではありません');
-      if (!st.write) return bad(row, '担当の部門ではありません');
+      if (!st.write) return bad(row, '見るだけの人は入れられません');
       if (row.formulas.length) return bad(row, '式が入っています（' + row.formulas.slice(0, 3).join('・') + '）。数で入れてください');
       if (!sr) return bad(row, '店の割合がまだ入っていません（次の候補の取り込みで入ります）');
       if (!(s > 0) || !((area[s] && (!it.area || it.area === P.AREA_ALL || area[s] === it.area)) || has(sr.w, String(s)))) return bad(row, 'この品の店ではありません（店番号 ' + (row.store === null ? '空' : row.store) + '）');
